@@ -22,13 +22,26 @@ st.set_page_config(
     layout="wide",
 )
 st.title("🩺 Post-Discharge Readmission & Severity Monitor")
-st.caption("Patient file upload → AI symptom & readmission risk scoring → Priority queue, drill-down & SendGrid alert report")
+st.caption("Patient file upload → Batch AI symptom & readmission risk scoring → Priority queue, drill-down & SendGrid alert report")
 
 SMTP_SERVER = "smtp.sendgrid.net"
 SMTP_PORT = 587
 DEFAULT_SENDER = "shobnambegum@lupindigitalhealth.com"
 DEFAULT_RECIPIENTS = "operationsteam@lupindigitalhealth.com"
 DEFAULT_BCC = "shobnambegum@lupindigitalhealth.com"
+
+DATE_COLS = [
+    "Profile Creation Date",
+    "LCM Onboarding Date",
+    "HC Onboarding Date",
+    "First Admission Date",
+    "Latest Admission Date",
+    "First Discharge Date",
+    "Latest Discharge Date",
+    "First Symptom Date",
+    "Latest Symptom Date",
+    "Latest Alert Date",
+]
 
 
 def get_secret(key, default=""):
@@ -47,19 +60,38 @@ def clean_df(df):
     return df
 
 
-def load_uploaded_data(uploaded_file):
-    if uploaded_file is None:
-        return None
-    name = uploaded_file.name.lower()
+def format_date_columns(df):
+    df = df.copy()
+    for col in DATE_COLS:
+        if col not in df.columns:
+            continue
+        s = df[col]
+        num = pd.to_numeric(s, errors="coerce")
+        excel_dates = pd.to_datetime(num.where(num > 20000), unit="D", origin="1899-12-30", errors="coerce")
+        other_dates = pd.to_datetime(s.where(num.isna() | (num <= 20000)), errors="coerce")
+        parsed = excel_dates.fillna(other_dates)
+        cleaned_fallback = (
+            s.astype(str)
+            .str.strip()
+            .replace({"None": "", "nan": "", "NaN": "", "NaT": "", "<NA>": ""})
+        )
+        df[col] = parsed.dt.strftime("%Y-%m-%d").fillna(cleaned_fallback)
+    return df
+
+
+@st.cache_data(show_spinner=False)
+def parse_file_bytes(file_bytes, file_name):
+    name = (file_name or "").lower()
+    buf = io.BytesIO(file_bytes)
     if name.endswith(".xlsx") or name.endswith(".xls"):
-        df = pd.read_excel(uploaded_file)
+        df = pd.read_excel(buf, engine="openpyxl")
     else:
-        raw = uploaded_file.getvalue().decode("utf-8", errors="replace")
+        raw = file_bytes.decode("utf-8", errors="replace")
         first_line = raw.splitlines()[0] if raw.splitlines() else ""
         sep = "\t" if "\t" in first_line else ","
-        uploaded_file.seek(0)
-        df = pd.read_csv(uploaded_file, sep=sep)
-    return clean_df(df)
+        df = pd.read_csv(io.BytesIO(file_bytes), sep=sep, low_memory=False)
+    df = clean_df(df)
+    return format_date_columns(df)
 
 
 def num_val(row, col, default=0.0):
@@ -148,12 +180,9 @@ def fallback_assess_row(row):
     }
 
 
-def llm_assess_row(row, api_key, model_name="gemini-2.5-flash"):
-    fallback = fallback_assess_row(row)
-    if not api_key or genai is None:
-        return fallback
-
-    payload = {
+def compact_patient_record(idx, row):
+    return {
+        "row_idx": int(idx),
         "patient_id": row.get("Patient Id", ""),
         "age": row.get("Age", ""),
         "gender": row.get("Gender", ""),
@@ -177,44 +206,97 @@ def llm_assess_row(row, api_key, model_name="gemini-2.5-flash"):
         "multiple_readmission_identifier": row.get("Multiple Readmission Identifier", ""),
     }
 
+
+def llm_assess_batch(batch_items, client, model_name="gemini-2.5-flash"):
+    fallback_map = {item["row_idx"]: fallback_assess_row(item["row"]) for item in batch_items}
+    if client is None or genai is None or not batch_items:
+        return fallback_map
+
+    records = [compact_patient_record(item["row_idx"], item["row"]) for item in batch_items]
     prompt = f"""
 You are a clinical post-discharge risk triage assistant for a healthcare care team.
-Assess symptom/clinical severity and readmission risk independently from the patient data below.
+Assess symptom/clinical severity and readmission risk independently for EACH patient record below.
 Do NOT invent facts not present in the record.
-Return ONLY valid JSON with keys:
+Return ONLY a valid JSON array where each element has:
+- "row_idx": integer matching input "row_idx"
 - "severity": one of ["Low", "Moderate", "High", "Critical"]
 - "readmission_risk": one of ["Low", "Medium", "High"]
 - "risk_score": integer 0 to 100
 - "rationale": concise 1-sentence clinical & operational reason
 
-Patient Record:
-{json.dumps(payload, default=str)}
+Patient Records:
+{json.dumps(records, default=str)}
 """
     try:
-        client = genai.Client(api_key=api_key)
         resp = client.models.generate_content(
             model=model_name,
             contents=prompt,
             config={"response_mime_type": "application/json"},
         )
         parsed = json.loads(resp.text)
-        score = max(0, min(100, int(parsed.get("risk_score", fallback["Risk Score"]))))
-        sev = str(parsed.get("severity", fallback["AI Severity"]))
-        risk = str(parsed.get("readmission_risk", fallback["Readmission Risk"]))
-        prio = (
-            "HIGH"
-            if (sev in ["High", "Critical"] or risk == "High" or score >= 65)
-            else ("MODERATE" if (sev == "Moderate" or risk == "Medium" or score >= 38) else "LOW")
-        )
-        return {
-            "AI Severity": sev,
-            "Readmission Risk": risk,
-            "Risk Score": score,
-            "Priority Level": prio,
-            "Risk Rationale": str(parsed.get("rationale", fallback["Risk Rationale"])),
-        }
+        if not isinstance(parsed, list):
+            return fallback_map
+
+        out = dict(fallback_map)
+        for entry in parsed:
+            if not isinstance(entry, dict) or "row_idx" not in entry:
+                continue
+            r_idx = int(entry["row_idx"])
+            if r_idx not in fallback_map:
+                continue
+            fb = fallback_map[r_idx]
+            score = max(0, min(100, int(entry.get("risk_score", fb["Risk Score"]))))
+            sev = str(entry.get("severity", fb["AI Severity"]))
+            risk = str(entry.get("readmission_risk", fb["Readmission Risk"]))
+            prio = (
+                "HIGH"
+                if (sev in ["High", "Critical"] or risk == "High" or score >= 65)
+                else ("MODERATE" if (sev == "Moderate" or risk == "Medium" or score >= 38) else "LOW")
+            )
+            out[r_idx] = {
+                "AI Severity": sev,
+                "Readmission Risk": risk,
+                "Risk Score": score,
+                "Priority Level": prio,
+                "Risk Rationale": str(entry.get("rationale", fb["Risk Rationale"])),
+            }
+        return out
     except Exception:
-        return fallback
+        return fallback_map
+
+
+@st.cache_data(show_spinner=False)
+def score_dataframe_cached(df_json, api_key, use_llm, model_name, batch_size, only_elevated):
+    df = pd.read_json(io.StringIO(df_json), orient="split")
+    rows_list = [row for _, row in df.iterrows()]
+    results = [fallback_assess_row(r) for r in rows_list]
+
+    if use_llm and api_key and genai is not None and len(rows_list) > 0:
+        client = genai.Client(api_key=api_key)
+        candidates = []
+        for idx, r in enumerate(rows_list):
+            fb = results[idx]
+            has_signal = (
+                fb["Risk Score"] >= 30
+                or num_val(r, "Total Symptoms", 0) > 0
+                or num_val(r, "Total Unresolved Alerts", 0) > 0
+                or num_val(r, "Total Critical Alerts", 0) > 0
+                or "pending" in str(r.get("Engagement Status", "") or "").lower()
+            )
+            if (not only_elevated) or has_signal:
+                candidates.append({"row_idx": idx, "row": r})
+
+        step = max(1, int(batch_size))
+        for start in range(0, len(candidates), step):
+            chunk = candidates[start : start + step]
+            batch_res = llm_assess_batch(chunk, client, model_name=model_name)
+            for k, v in batch_res.items():
+                results[k] = v
+
+    scored = pd.concat([df.reset_index(drop=True), pd.DataFrame(results)], axis=1)
+    scored["Care Owner"] = scored.apply(decide_owner, axis=1)
+    scored["Recommended Action"] = scored.apply(suggested_action, axis=1)
+    return format_date_columns(scored)
 
 
 def decide_owner(row):
@@ -341,19 +423,19 @@ def create_report_email(sender, recipients, cc_list, bcc_list, subject, html_bod
 
 TODAY = date.today().isoformat()
 for k, v in {
-    "uploaded_excel_bytes": None,
-    "uploaded_excel_name": None,
-    "uploaded_excel_date": None,
+    "uploaded_bytes": None,
+    "uploaded_name": None,
+    "uploaded_date": None,
     "scored_df": None,
     "last_run_ts": None,
 }.items():
     if k not in st.session_state:
         st.session_state[k] = v
 
-if st.session_state.uploaded_excel_bytes is not None and st.session_state.uploaded_excel_date != TODAY:
-    st.session_state.uploaded_excel_bytes = None
-    st.session_state.uploaded_excel_name = None
-    st.session_state.uploaded_excel_date = None
+if st.session_state.uploaded_bytes is not None and st.session_state.uploaded_date != TODAY:
+    st.session_state.uploaded_bytes = None
+    st.session_state.uploaded_name = None
+    st.session_state.uploaded_date = None
     st.session_state.scored_df = None
 
 default_api_key = get_secret("GEMINI_API_KEY", "")
@@ -363,10 +445,12 @@ default_to = get_secret("REPORT_TO_EMAILS", DEFAULT_RECIPIENTS)
 default_bcc = get_secret("REPORT_BCC_EMAILS", DEFAULT_BCC)
 
 with st.sidebar:
-    st.header("⚙️ Model & Alert Settings")
+    st.header("⚙️ Model & Speed Settings")
     api_key = st.text_input("Gemini API Key", value=default_api_key, type="password")
-    use_llm = st.checkbox("Use LLM for Severity & Risk", value=bool(api_key))
+    use_llm = st.checkbox("Use Batch LLM for Severity & Risk", value=bool(api_key))
     model_name = st.selectbox("Gemini Model", ["gemini-2.5-flash", "gemini-2.5-pro"], index=0)
+    batch_size = st.slider("Patients per LLM Batch", min_value=5, max_value=30, value=15, step=5)
+    only_elevated = st.checkbox("LLM only on active/elevated rows (faster)", value=True)
 
     st.divider()
     st.subheader("✉️ SendGrid Email Settings")
@@ -376,51 +460,44 @@ with st.sidebar:
     cc_emails_raw = st.text_input("CC Emails (comma-separated)", value="")
     bcc_emails_raw = st.text_input("BCC Emails (comma-separated)", value=default_bcc)
 
-if st.session_state.uploaded_excel_bytes is None:
-    up = st.file_uploader("📂 Upload today's patient file (TSV, CSV, or Excel)", type=["tsv", "csv", "txt", "xlsx", "xls"])
+if st.session_state.uploaded_bytes is None:
+    up = st.file_uploader("📂 Upload today's patient file (CSV, TSV, or Excel)", type=["csv", "tsv", "txt", "xlsx", "xls"])
     if up is None:
-        st.info("Patient data file (TSV, CSV, ya Excel) upload karein.")
+        st.info("Patient data file (CSV, TSV, ya Excel) upload karein. Large files ke liye CSV/TSV sabse fast hota hai.")
         st.stop()
-    st.session_state.uploaded_excel_bytes = up.getvalue()
-    st.session_state.uploaded_excel_name = up.name
-    st.session_state.uploaded_excel_date = TODAY
+    st.session_state.uploaded_bytes = up.getvalue()
+    st.session_state.uploaded_name = up.name
+    st.session_state.uploaded_date = TODAY
     st.session_state.scored_df = None
     st.rerun()
 else:
     col_a, col_b, col_c = st.columns([4, 2, 1])
-    col_a.success(f"📂 {st.session_state.uploaded_excel_name}")
+    col_a.success(f"📂 {st.session_state.uploaded_name}")
     col_b.info(f"Upload date: {TODAY}")
     if col_c.button("🗑️ Remove"):
-        st.session_state.uploaded_excel_bytes = None
-        st.session_state.uploaded_excel_name = None
+        st.session_state.uploaded_bytes = None
+        st.session_state.uploaded_name = None
         st.session_state.scored_df = None
         st.rerun()
 
 try:
-    virtual_file = io.BytesIO(st.session_state.uploaded_excel_bytes)
-    virtual_file.name = st.session_state.uploaded_excel_name or "patients.tsv"
-    raw_df = load_uploaded_data(virtual_file)
+    raw_df = parse_file_bytes(st.session_state.uploaded_bytes, st.session_state.uploaded_name)
 except Exception as e:
     st.exception(e)
     st.stop()
 
 if st.button("🚀 Run Risk & Severity Assessment", type="primary") or st.session_state.scored_df is None:
-    assessments = []
-    progress = st.progress(0)
-    total = max(len(raw_df), 1)
-    for idx, (_, r) in enumerate(raw_df.iterrows()):
-        assessments.append(
-            llm_assess_row(r, api_key, model_name=model_name)
-            if (use_llm and api_key)
-            else fallback_assess_row(r)
+    with st.spinner("Scoring patients (cached + batch LLM)..."):
+        df_json = raw_df.to_json(orient="split", date_format="iso")
+        st.session_state.scored_df = score_dataframe_cached(
+            df_json=df_json,
+            api_key=api_key,
+            use_llm=use_llm,
+            model_name=model_name,
+            batch_size=batch_size,
+            only_elevated=only_elevated,
         )
-        progress.progress((idx + 1) / total)
-
-    scored = pd.concat([raw_df.reset_index(drop=True), pd.DataFrame(assessments)], axis=1)
-    scored["Care Owner"] = scored.apply(decide_owner, axis=1)
-    scored["Recommended Action"] = scored.apply(suggested_action, axis=1)
-    st.session_state.scored_df = scored
-    st.session_state.last_run_ts = datetime.now().strftime("%d-%b-%Y %I:%M %p")
+        st.session_state.last_run_ts = datetime.now().strftime("%d-%b-%Y %I:%M %p")
 
 scored_df = st.session_state.scored_df
 run_ts = st.session_state.last_run_ts or datetime.now().strftime("%d-%b-%Y %I:%M %p")
