@@ -201,7 +201,11 @@ Patient Record:
         score = max(0, min(100, int(parsed.get("risk_score", fallback["Risk Score"]))))
         sev = str(parsed.get("severity", fallback["AI Severity"]))
         risk = str(parsed.get("readmission_risk", fallback["Readmission Risk"]))
-        prio = "HIGH" if (sev in ["High", "Critical"] or risk == "High" or score >= 65) else ("MODERATE" if (sev == "Moderate" or risk == "Medium" or score >= 38) else "LOW")
+        prio = (
+            "HIGH"
+            if (sev in ["High", "Critical"] or risk == "High" or score >= 65)
+            else ("MODERATE" if (sev == "Moderate" or risk == "Medium" or score >= 38) else "LOW")
+        )
         return {
             "AI Severity": sev,
             "Readmission Risk": risk,
@@ -405,7 +409,11 @@ if st.button("🚀 Run Risk & Severity Assessment", type="primary") or st.sessio
     progress = st.progress(0)
     total = max(len(raw_df), 1)
     for idx, (_, r) in enumerate(raw_df.iterrows()):
-        assessments.append(llm_assess_row(r, api_key, model_name=model_name) if (use_llm and api_key) else fallback_assess_row(r))
+        assessments.append(
+            llm_assess_row(r, api_key, model_name=model_name)
+            if (use_llm and api_key)
+            else fallback_assess_row(r)
+        )
         progress.progress((idx + 1) / total)
 
     scored = pd.concat([raw_df.reset_index(drop=True), pd.DataFrame(assessments)], axis=1)
