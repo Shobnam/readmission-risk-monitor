@@ -30,7 +30,7 @@ try:
 except ImportError:
     SKLEARN_AVAILABLE = False
 
-APP_VERSION = "2026-12-01-clinical-course-v4"
+APP_VERSION = "2026-12-01-clinical-course-v5-fast"
 SMTP_SERVER, SMTP_PORT = "smtp.sendgrid.net", 587
 DEFAULT_SENDER = "shobnambegum@lupindigitalhealth.com"
 DEFAULT_TO = "operationsteam@lupindigitalhealth.com"
@@ -320,7 +320,7 @@ def score_data(df_json,api_key,use_llm,model_name,batch_size,only_elevated,use_l
         client=genai.Client(api_key=api_key); candidates=[]
         for idx,row in enumerate(rows):
             if engagement_status(row) in EXCLUDED: continue
-            signal=results[idx]["Risk Score"]>=30 or num_value(row,"Total Symptoms")>0 or num_value(row,"Total Alerts")>0 or engagement_status(row) in ACTIONABLE
+            signal=(results[idx]["Risk Score"]>=38 or num_value(row,"Total Symptoms")>0 or num_value(row,"Total Alerts")>0 or num_value(row,"Total Admissions")>1)
             if not only_elevated or signal: candidates.append({"row_idx":idx,"row":row})
         for start in range(0,len(candidates),batch_size):
             for idx,value in llm_assess_batch(candidates[start:start+batch_size],client,model_name).items(): results[idx]=value
@@ -329,9 +329,14 @@ def score_data(df_json,api_key,use_llm,model_name,batch_size,only_elevated,use_l
     elif use_llm and not api_key:
         results=[fallback_assessment(row,status="API_KEY_MISSING",error="Gemini API key is missing.") for row in rows]
     scored=pd.concat([df.reset_index(drop=True),pd.DataFrame(results)],axis=1)
+    llm_attempted = int(scored.get("LLM Status", pd.Series(dtype=str)).isin(["SUCCESS", "API_ERROR", "JSON_ERROR", "EMPTY_RESPONSE", "INVALID_RESPONSE_FORMAT", "PATIENT_MISSING_FROM_RESPONSE"]).sum())
+    llm_success = int(scored.get("LLM Status", pd.Series(dtype=str)).eq("SUCCESS").sum())
     if use_logistic: scored,model_info=train_logistic(scored,threshold)
     else:
         scored=add_timeline_fields(scored); raw=scored.get("Multiple Readmission Identifier",pd.Series("",index=scored.index)); scored["Actual Multiple Readmission"]=raw.apply(readmission_target); scored["Readmission Member ID"]=raw.apply(extract_member_id); scored["Logistic Readmission Probability"]=np.nan; scored["Logistic Prediction"]="Disabled"; scored["Logistic Model Basis"]=""; model_info={"status":"disabled","message":"Logistic Regression disabled.","yes":0,"no":0,"unknown":len(scored)}
+    model_info["llm_attempted"] = llm_attempted
+    model_info["llm_success"] = llm_success
+    model_info["llm_total_rows"] = len(scored)
     scored["Care Owner"]=scored.apply(care_owner,axis=1); scored["Recommended Action"]=scored.apply(recommended_action,axis=1)
     return format_dates(scored),model_info
 
@@ -373,7 +378,7 @@ if st.session_state.uploaded_bytes is not None and st.session_state.uploaded_dat
     for key in ["uploaded_bytes","uploaded_name","uploaded_date","scored","model_info"]: st.session_state[key]=None
 
 with st.sidebar:
-    st.header("⚙️ Settings"); api_key=st.text_input("Gemini API Key",value=get_secret("GEMINI_API_KEY"),type="password"); use_llm=st.checkbox("Use Gemini clinical-course assessment",value=bool(api_key)); model_name=st.selectbox("Gemini Model",["gemini-3.8-flash"]); batch_size=st.slider("Patients per batch",1,15,5,1); only_elevated=st.checkbox("LLM only on active/elevated rows",value=False)
+    st.header("⚙️ Settings"); api_key=st.text_input("Gemini API Key",value=get_secret("GEMINI_API_KEY"),type="password"); use_llm=st.checkbox("Use Gemini clinical-course assessment",value=bool(api_key)); model_name=st.selectbox("Gemini Model",["gemini-3.8-flash"]); batch_size=st.slider("Patients per batch",5,30,15,5); only_elevated=st.checkbox("LLM only on active/elevated rows",value=True)
     st.divider(); st.subheader("📈 Logistic Regression"); use_logistic=st.checkbox("Use Multiple Readmission model",value=True); threshold=st.slider("Likely Yes threshold",0.30,0.80,0.50,0.05)
     st.divider(); st.subheader("✉️ SendGrid"); sendgrid_key=st.text_input("SendGrid API Key",value=get_secret("SENDGRID_API_KEY") or get_secret("SENDER_PASSWORD"),type="password"); sender_email=st.text_input("Verified Sender",value=get_secret("SENDER_EMAIL",DEFAULT_SENDER)); to_raw=st.text_input("To",value=get_secret("REPORT_TO_EMAILS",DEFAULT_TO)); cc_raw=st.text_input("CC"); bcc_raw=st.text_input("BCC",value=get_secret("REPORT_BCC_EMAILS",DEFAULT_BCC))
 
