@@ -30,7 +30,7 @@ try:
 except ImportError:
     SKLEARN_AVAILABLE = False
 
-APP_VERSION = "2026-12-01-clinical-course-v3"
+APP_VERSION = "2026-12-01-clinical-course-v4"
 SMTP_SERVER, SMTP_PORT = "smtp.sendgrid.net", 587
 DEFAULT_SENDER = "shobnambegum@lupindigitalhealth.com"
 DEFAULT_TO = "operationsteam@lupindigitalhealth.com"
@@ -373,7 +373,7 @@ if st.session_state.uploaded_bytes is not None and st.session_state.uploaded_dat
     for key in ["uploaded_bytes","uploaded_name","uploaded_date","scored","model_info"]: st.session_state[key]=None
 
 with st.sidebar:
-    st.header("⚙️ Settings"); api_key=st.text_input("Gemini API Key",value=get_secret("GEMINI_API_KEY"),type="password"); use_llm=st.checkbox("Use Gemini clinical-course assessment",value=bool(api_key)); model_name=st.selectbox("Gemini Model",["gemini-2.5-flash","gemini-2.5-pro"]); batch_size=st.slider("Patients per batch",1,15,5,1); only_elevated=st.checkbox("LLM only on active/elevated rows",value=False)
+    st.header("⚙️ Settings"); api_key=st.text_input("Gemini API Key",value=get_secret("GEMINI_API_KEY"),type="password"); use_llm=st.checkbox("Use Gemini clinical-course assessment",value=bool(api_key)); model_name=st.selectbox("Gemini Model",["gemini-3.8-flash"]); batch_size=st.slider("Patients per batch",1,15,5,1); only_elevated=st.checkbox("LLM only on active/elevated rows",value=False)
     st.divider(); st.subheader("📈 Logistic Regression"); use_logistic=st.checkbox("Use Multiple Readmission model",value=True); threshold=st.slider("Likely Yes threshold",0.30,0.80,0.50,0.05)
     st.divider(); st.subheader("✉️ SendGrid"); sendgrid_key=st.text_input("SendGrid API Key",value=get_secret("SENDGRID_API_KEY") or get_secret("SENDER_PASSWORD"),type="password"); sender_email=st.text_input("Verified Sender",value=get_secret("SENDER_EMAIL",DEFAULT_SENDER)); to_raw=st.text_input("To",value=get_secret("REPORT_TO_EMAILS",DEFAULT_TO)); cc_raw=st.text_input("CC"); bcc_raw=st.text_input("BCC",value=get_secret("REPORT_BCC_EMAILS",DEFAULT_BCC))
 
