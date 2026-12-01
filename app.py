@@ -30,7 +30,7 @@ try:
 except ImportError:
     SKLEARN_AVAILABLE = False
 
-APP_VERSION = "2026-12-01-clinical-course-v5-fast"
+APP_VERSION = "2026-12-01-ondemand-llm-v1"
 SMTP_SERVER, SMTP_PORT = "smtp.sendgrid.net", 587
 DEFAULT_SENDER = "shobnambegum@lupindigitalhealth.com"
 DEFAULT_TO = "operationsteam@lupindigitalhealth.com"
@@ -314,31 +314,39 @@ def recommended_action(row):
 
 
 @st.cache_data(show_spinner=False)
-def score_data(df_json,api_key,use_llm,model_name,batch_size,only_elevated,use_logistic,threshold,cache_version):
-    df=add_operational_fields(pd.read_json(io.StringIO(df_json),orient="split")); rows=[row for _,row in df.iterrows()]; results=[fallback_assessment(row,status="NOT_ASSESSED") for row in rows]
-    if use_llm and api_key and genai is not None:
-        client=genai.Client(api_key=api_key); candidates=[]
-        for idx,row in enumerate(rows):
-            if engagement_status(row) in EXCLUDED: continue
-            signal=(results[idx]["Risk Score"]>=38 or num_value(row,"Total Symptoms")>0 or num_value(row,"Total Alerts")>0 or num_value(row,"Total Admissions")>1)
-            if not only_elevated or signal: candidates.append({"row_idx":idx,"row":row})
-        for start in range(0,len(candidates),batch_size):
-            for idx,value in llm_assess_batch(candidates[start:start+batch_size],client,model_name).items(): results[idx]=value
-    elif use_llm and genai is None:
-        results=[fallback_assessment(row,status="PACKAGE_MISSING",error="Install google-genai: pip install google-genai") for row in rows]
-    elif use_llm and not api_key:
-        results=[fallback_assessment(row,status="API_KEY_MISSING",error="Gemini API key is missing.") for row in rows]
-    scored=pd.concat([df.reset_index(drop=True),pd.DataFrame(results)],axis=1)
-    llm_attempted = int(scored.get("LLM Status", pd.Series(dtype=str)).isin(["SUCCESS", "API_ERROR", "JSON_ERROR", "EMPTY_RESPONSE", "INVALID_RESPONSE_FORMAT", "PATIENT_MISSING_FROM_RESPONSE"]).sum())
-    llm_success = int(scored.get("LLM Status", pd.Series(dtype=str)).eq("SUCCESS").sum())
-    if use_logistic: scored,model_info=train_logistic(scored,threshold)
+def score_data(df_json, api_key, use_llm, model_name, batch_size, only_elevated, use_logistic, threshold, cache_version):
+    df = add_operational_fields(pd.read_json(io.StringIO(df_json), orient="split"))
+    rows = [row for _, row in df.iterrows()]
+    # Bulk processing intentionally uses local fallback only. Gemini is called on-demand in Patient Drill-down.
+    results = [fallback_assessment(row, status="ON_DEMAND") for row in rows]
+    scored = pd.concat([df.reset_index(drop=True), pd.DataFrame(results)], axis=1)
+    if use_logistic:
+        scored, model_info = train_logistic(scored, threshold)
     else:
-        scored=add_timeline_fields(scored); raw=scored.get("Multiple Readmission Identifier",pd.Series("",index=scored.index)); scored["Actual Multiple Readmission"]=raw.apply(readmission_target); scored["Readmission Member ID"]=raw.apply(extract_member_id); scored["Logistic Readmission Probability"]=np.nan; scored["Logistic Prediction"]="Disabled"; scored["Logistic Model Basis"]=""; model_info={"status":"disabled","message":"Logistic Regression disabled.","yes":0,"no":0,"unknown":len(scored)}
-    model_info["llm_attempted"] = llm_attempted
-    model_info["llm_success"] = llm_success
-    model_info["llm_total_rows"] = len(scored)
-    scored["Care Owner"]=scored.apply(care_owner,axis=1); scored["Recommended Action"]=scored.apply(recommended_action,axis=1)
-    return format_dates(scored),model_info
+        scored = add_timeline_fields(scored)
+        raw = scored.get("Multiple Readmission Identifier", pd.Series("", index=scored.index))
+        scored["Actual Multiple Readmission"] = raw.apply(readmission_target)
+        scored["Readmission Member ID"] = raw.apply(extract_member_id)
+        scored["Logistic Readmission Probability"] = np.nan
+        scored["Logistic Prediction"] = "Disabled"
+        scored["Logistic Model Basis"] = ""
+        model_info = {"status":"disabled", "message":"Logistic Regression disabled.", "yes":0, "no":0, "unknown":len(scored)}
+    model_info["llm_mode"] = "On-demand per selected patient"
+    scored["Care Owner"] = scored.apply(care_owner, axis=1)
+    scored["Recommended Action"] = scored.apply(recommended_action, axis=1)
+    return format_dates(scored), model_info
+
+
+def generate_selected_patient_llm(patient, api_key, model_name):
+    if genai is None:
+        return fallback_assessment(patient, status="PACKAGE_MISSING", error="Install google-genai: pip install google-genai")
+    if not api_key:
+        return fallback_assessment(patient, status="API_KEY_MISSING", error="Gemini API key is missing.")
+    if engagement_status(patient) in EXCLUDED:
+        return fallback_assessment(patient, status="EXCLUDED")
+    client = genai.Client(api_key=api_key)
+    result = llm_assess_batch([{"row_idx": 0, "row": patient}], client, model_name)
+    return result.get(0, fallback_assessment(patient, status="PATIENT_MISSING_FROM_RESPONSE", error="No selected-patient response returned."))
 
 
 def valid_email(value):
@@ -371,14 +379,14 @@ def create_email(sender,recipients,cc,bcc,body,attachment,attachment_name):
 
 
 TODAY=date.today().isoformat()
-for key,value in {"uploaded_bytes":None,"uploaded_name":None,"uploaded_date":None,"scored":None,"model_info":None,"signature":None,"run_time":None,"app_version":None}.items(): st.session_state.setdefault(key,value)
+for key,value in {"uploaded_bytes":None,"uploaded_name":None,"uploaded_date":None,"scored":None,"model_info":None,"signature":None,"run_time":None,"app_version":None,"patient_llm_cache":{}}.items(): st.session_state.setdefault(key,value)
 if st.session_state.app_version!=APP_VERSION:
-    st.session_state.scored=None; st.session_state.model_info=None; st.session_state.signature=None; st.session_state.app_version=APP_VERSION; st.cache_data.clear()
+    st.session_state.scored=None; st.session_state.model_info=None; st.session_state.signature=None; st.session_state.patient_llm_cache={}; st.session_state.app_version=APP_VERSION; st.cache_data.clear()
 if st.session_state.uploaded_bytes is not None and st.session_state.uploaded_date!=TODAY:
     for key in ["uploaded_bytes","uploaded_name","uploaded_date","scored","model_info"]: st.session_state[key]=None
 
 with st.sidebar:
-    st.header("⚙️ Settings"); api_key=st.text_input("Gemini API Key",value=get_secret("GEMINI_API_KEY"),type="password"); use_llm=st.checkbox("Use Gemini clinical-course assessment",value=bool(api_key)); model_name=st.selectbox("Gemini Model",["gemini-3.8-flash"]); batch_size=st.slider("Patients per batch",5,30,15,5); only_elevated=st.checkbox("LLM only on active/elevated rows",value=True)
+    st.header("⚙️ Settings"); api_key=st.text_input("Gemini API Key",value=get_secret("GEMINI_API_KEY"),type="password"); use_llm=True; model_name=st.selectbox("Gemini Model",["gemini-3.8-flash"]); batch_size=1; only_elevated=True; st.caption("Gemini runs only when you click Generate LLM Clinical Assessment for a selected patient.")
     st.divider(); st.subheader("📈 Logistic Regression"); use_logistic=st.checkbox("Use Multiple Readmission model",value=True); threshold=st.slider("Likely Yes threshold",0.30,0.80,0.50,0.05)
     st.divider(); st.subheader("✉️ SendGrid"); sendgrid_key=st.text_input("SendGrid API Key",value=get_secret("SENDGRID_API_KEY") or get_secret("SENDER_PASSWORD"),type="password"); sender_email=st.text_input("Verified Sender",value=get_secret("SENDER_EMAIL",DEFAULT_SENDER)); to_raw=st.text_input("To",value=get_secret("REPORT_TO_EMAILS",DEFAULT_TO)); cc_raw=st.text_input("CC"); bcc_raw=st.text_input("BCC",value=get_secret("REPORT_BCC_EMAILS",DEFAULT_BCC))
 
@@ -405,7 +413,7 @@ if st.button("🚀 Run Assessment",type="primary") or st.session_state.scored is
         scored,model_info=score_data(raw_df.to_json(orient="split",date_format="iso"),api_key,use_llm,model_name,batch_size,only_elevated,use_logistic,threshold,APP_VERSION); st.session_state.scored=scored; st.session_state.model_info=model_info; st.session_state.signature=signature; st.session_state.run_time=datetime.now().strftime("%d-%b-%Y %I:%M %p")
 
 scored=st.session_state.scored; model_info=st.session_state.model_info or {}; run_time=st.session_state.run_time or datetime.now().strftime("%d-%b-%Y %I:%M %p")
-llm_counts=scored.get("LLM Status",pd.Series(dtype=str)).value_counts(); st.caption("LLM processing status: "+" | ".join(f"{k}: {v}" for k,v in llm_counts.items()))
+st.caption("LLM mode: On-demand. Bulk assessment does not consume Gemini requests.")
 if model_info.get("status")=="trained":
     st.success(f"Logistic model trained on {model_info['rows']} rows using {model_info['folds']}-fold grouped validation."); boxes=st.columns(5)
     for box,(label,key) in zip(boxes,[("ROC-AUC","auc"),("Accuracy","accuracy"),("Precision","precision"),("Recall","recall"),("F1","f1")]): box.metric(label,f"{model_info[key]:.3f}")
@@ -438,12 +446,33 @@ with t2:
         labels=filtered.apply(lambda r:f"{r.get('Patient Id','')} | {r.get('Patient Name','')} | {r.get('AI Severity','')} | {r.get('Clinical Trend','')} | {r.get('LLM Status','')}",axis=1).tolist(); selected=st.selectbox("Select patient",range(len(labels)),format_func=lambda i:labels[i]); patient=filtered.iloc[selected]
         cards=st.columns(6); vals=[patient.get("Peak Severity","N/A"),patient.get("Latest Documented Severity","N/A"),patient.get("Clinical Trend","N/A"),patient.get("Risk Score","N/A"),patient.get("Logistic Readmission Probability","N/A"),patient.get("Care Owner","N/A")]
         for box,label,value in zip(cards,["Peak Severity","Latest Severity","Trend","Risk Score","Logistic %","Owner"],vals): box.metric(label,value)
-        st.markdown("### 🤖 LLM Clinical Assessment"); llm_status=str(patient.get("LLM Status","UNKNOWN"))
-        if llm_status=="SUCCESS": st.success("LLM Status: SUCCESS")
+        st.markdown("### 🤖 LLM Clinical Assessment")
+        patient_key = clean_text(patient.get("Patient Id", "")) or f"ROW_{selected}"
+        cached_llm = st.session_state.patient_llm_cache.get(patient_key)
+        if st.button("🤖 Generate LLM Clinical Assessment", type="primary", key=f"generate_llm_{patient_key}"):
+            with st.spinner("Generating clinical course for the selected patient only..."):
+                llm_result = generate_selected_patient_llm(patient, api_key, model_name)
+                st.session_state.patient_llm_cache[patient_key] = llm_result
+                cached_llm = llm_result
+        if cached_llm:
+            llm_status = str(cached_llm.get("LLM Status", "UNKNOWN"))
+            if llm_status == "SUCCESS":
+                st.success("LLM Status: SUCCESS")
+            else:
+                st.error(f"LLM Status: {llm_status}")
+                error = str(cached_llm.get("LLM Error", "")).strip()
+                if error:
+                    st.code(error)
+            st.markdown(str(cached_llm.get("Clinical Course", "No clinical course available.")).replace("\n", "  \n"))
+            st.markdown("**LLM Assessment:**")
+            st.write(cached_llm.get("LLM Assessment", ""))
+            llm_cards = st.columns(3)
+            llm_cards[0].metric("LLM Peak Severity", cached_llm.get("Peak Severity", "N/A"))
+            llm_cards[1].metric("LLM Latest Severity", cached_llm.get("Latest Documented Severity", "N/A"))
+            llm_cards[2].metric("LLM Trend", cached_llm.get("Clinical Trend", "N/A"))
         else:
-            st.error(f"LLM Status: {llm_status}"); error=str(patient.get("LLM Error","")).strip()
-            if error: st.code(error)
-        st.markdown(str(patient.get("Clinical Course","No clinical course available.")).replace("\n","  \n")); st.markdown("**LLM Assessment:**"); st.write(patient.get("LLM Assessment","")); st.info(f"Recommended Action: {patient.get('Recommended Action','')}")
+            st.info("Select this button to generate the formal admission → discharge → post-discharge symptom timeline for this patient. No Gemini request has been used yet.")
+        st.info(f"Recommended Action: {patient.get('Recommended Action','')}")
         details=["Patient Id","Patient Name","Engagement Status","First Admission Date","Latest Admission Date","All Admission Dates","First Discharge Date","Latest Discharge Date","All Discharge Dates","Admission Discharge Details","Symptoms With Dates","All Symptom Dates","All Symptoms","Alert Details","Diagnoses","ICD Codes","HC Call Details","LCM Call Details","Multiple Readmission Identifier","Logistic Readmission Probability","Logistic Prediction"]
         present=[x for x in details if x in patient.index]
         with st.expander("Source data used for the assessment"): st.dataframe(pd.DataFrame({"Field":present,"Value":[str(patient[x]) for x in present]}),use_container_width=True,hide_index=True)
