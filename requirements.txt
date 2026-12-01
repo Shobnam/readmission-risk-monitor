@@ -1,4 +1,6 @@
 streamlit
 pandas
+numpy
 openpyxl
+scikit-learn
 google-genai
