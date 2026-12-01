@@ -20,7 +20,7 @@ try:
     from sklearn.impute import SimpleImputer
     from sklearn.linear_model import LogisticRegression
     from sklearn.metrics import accuracy_score, precision_score, recall_score, f1_score, roc_auc_score
-    from sklearn.model_selection import StratifiedKFold, cross_val_predict
+    from sklearn.model_selection import StratifiedKFold, StratifiedGroupKFold, cross_val_predict
     from sklearn.pipeline import Pipeline
     from sklearn.preprocessing import OneHotEncoder, StandardScaler
     SKLEARN_AVAILABLE = True
@@ -108,10 +108,28 @@ def add_timeline(df):
 
 
 def target(v):
-    x = str(v or "").strip().lower()
-    if x.startswith("yes"): return 1.0
-    if x == "no" or x.startswith("no ") or x.startswith("no-"): return 0.0
+    if pd.isna(v):
+        return np.nan
+    x = str(v).replace("\xa0", " ").strip().lower()
+    x = " ".join(x.split())
+    if not x or x in {"nan", "none", "null", "<na>"}:
+        return np.nan
+    if x.startswith("yes"):
+        return 1.0
+    if x.startswith("no"):
+        return 0.0
     return np.nan
+
+
+def extract_member_id(v):
+    if pd.isna(v):
+        return ""
+    x = str(v).replace("\xa0", " ").strip()
+    low = x.lower()
+    if low.startswith("yes") and "member id" in low:
+        pos = low.find("member id") + len("member id")
+        return x[pos:].strip().upper()
+    return ""
 
 
 def fallback(row):
@@ -119,7 +137,7 @@ def fallback(row):
     if s in EXCLUDED:
         return {"AI Severity":"N/A","Readmission Risk":"N/A","Risk Score":np.nan,"Priority Level":"EXCLUDED","Risk Rationale":"Patient marked DECEASED; excluded from scoring and follow-up."}
     age=nval(row,"Age"); crit=nval(row,"Total Critical Alerts"); unr=nval(row,"Total Unresolved Alerts"); em=nval(row,"Total Emergency Suggested"); sy=nval(row,"Total Symptoms"); adm=nval(row,"Total Admissions",1)
-    symptoms=str(row.get("All Symptoms","") or "").lower(); diag=str(row.get("Diagnoses","") or "").lower(); multi=str(row.get("Multiple Readmission Identifier","") or "").lower()
+    symptoms=str(row.get("All Symptoms","") or "").lower(); diag=str(row.get("Diagnoses","") or "").lower()
     red=["chest pain","shortness of breath","breathless","bleeding","severe pain","fever","syncope","fainting","confusion","swelling","fluid overload"]
     acuity=["ckd","kidney","heart","cardiac","respiratory","sepsis","stroke"]
     score=15; why=[]
@@ -129,7 +147,7 @@ def fallback(row):
     elif sy>0 and "fine" not in symptoms: score+=15; why.append("Active symptom")
     if any(k in diag for k in acuity): score+=20; why.append("High-acuity recorded diagnosis")
     if age>=65: score+=15; why.append("Age 65+")
-    if adm>1 or multi.startswith("yes"): score+=10; why.append("Repeat admission signal")
+    if adm>1: score+=10; why.append("Repeat admission history")
     if s=="DELAYED" or "PENDING" in s: score+=10; why.append(f"Engagement {s}")
     score=min(100,int(score))
     sev,risk,prio=("High","High","HIGH") if score>=65 else (("Moderate","Medium","MODERATE") if score>=38 else ("Low","Low","LOW"))
@@ -162,22 +180,134 @@ def llm_batch(items, client, model):
 
 
 def logistic(df, threshold):
-    out=add_timeline(df); out["Actual Multiple Readmission"]=out.get("Multiple Readmission Identifier",pd.Series("",index=out.index)).apply(target); out["Logistic Readmission Probability"]=np.nan; out["Logistic Prediction"]="Not scored"; out["Logistic Model Basis"]=""
-    info={"status":"unavailable","message":"Model not trained"}
-    if not SKLEARN_AVAILABLE: info["message"]="Install scikit-learn: pip install scikit-learn"; return out,info
-    s=out.get("Engagement Status",pd.Series("",index=out.index)).fillna("").astype(str).str.upper(); mask=out["Actual Multiple Readmission"].notna() & ~s.isin(EXCLUDED); y=out.loc[mask,"Actual Multiple Readmission"].astype(int)
-    if mask.sum()<20 or y.nunique()<2 or y.value_counts().min()<2: info["message"]="Need at least 20 labeled rows and minimum 2 Yes and 2 No rows"; return out,info
-    nums=[c for c in NUM_FEATURES if c in out]; cats=[c for c in CAT_FEATURES if c in out]; X=out[nums+cats].copy()
-    for c in nums: X[c]=pd.to_numeric(X[c],errors="coerce")
-    for c in cats: X[c]=X[c].fillna("Missing").astype(str).str.slice(0,250)
-    trans=[]
-    if nums: trans.append(("num",Pipeline([("imp",SimpleImputer(strategy="median")),("scale",StandardScaler())]),nums))
-    if cats: trans.append(("cat",Pipeline([("imp",SimpleImputer(strategy="most_frequent")),("oh",OneHotEncoder(handle_unknown="ignore",min_frequency=2))]),cats))
-    pipe=Pipeline([("prep",ColumnTransformer(trans)),("model",LogisticRegression(max_iter=2000,class_weight="balanced",solver="liblinear"))]); folds=min(5,int(y.value_counts().min())); cv=StratifiedKFold(folds,shuffle=True,random_state=42)
-    oof=cross_val_predict(pipe,X.loc[mask],y,cv=cv,method="predict_proba")[:,1]; pred=(oof>=threshold).astype(int)
-    info={"status":"trained","rows":int(mask.sum()),"yes":int(y.sum()),"no":int((1-y).sum()),"folds":folds,"auc":float(roc_auc_score(y,oof)),"accuracy":float(accuracy_score(y,pred)),"precision":float(precision_score(y,pred,zero_division=0)),"recall":float(recall_score(y,pred,zero_division=0)),"f1":float(f1_score(y,pred,zero_division=0))}
-    pipe.fit(X.loc[mask],y); p=pipe.predict_proba(X)[:,1]; out["Logistic Readmission Probability"]=np.round(p*100,1); out.loc[mask,"Logistic Readmission Probability"]=np.round(oof*100,1); out.loc[mask,"Logistic Model Basis"]=f"{folds}-fold out-of-fold"; out.loc[~mask,"Logistic Model Basis"]="Full-model probability for unlabeled row"; out["Logistic Prediction"]=np.where(out["Logistic Readmission Probability"]>=threshold*100,"Likely Yes","Likely No"); out.loc[s.isin(EXCLUDED),["Logistic Readmission Probability","Logistic Prediction"]]=[np.nan,"Excluded"]
-    return out,info
+    out = add_timeline(df)
+
+    target_col = next(
+        (c for c in out.columns if str(c).strip().lower() == "multiple readmission identifier"),
+        None,
+    )
+    out["Actual Multiple Readmission"] = np.nan
+    out["Readmission Member ID"] = ""
+    out["Logistic Readmission Probability"] = np.nan
+    out["Logistic Prediction"] = "Not scored"
+    out["Logistic Model Basis"] = ""
+
+    if target_col is None:
+        return out, {
+            "status": "unavailable",
+            "message": "Column 'Multiple Readmission Identifier' was not found.",
+            "yes": 0, "no": 0, "unknown": len(out),
+        }
+
+    raw_target = out[target_col]
+    out["Actual Multiple Readmission"] = raw_target.apply(target)
+    out["Readmission Member ID"] = raw_target.apply(extract_member_id)
+
+    yes_count = int(out["Actual Multiple Readmission"].eq(1).sum())
+    no_count = int(out["Actual Multiple Readmission"].eq(0).sum())
+    unknown_count = int(out["Actual Multiple Readmission"].isna().sum())
+    base_info = {
+        "yes": yes_count,
+        "no": no_count,
+        "unknown": unknown_count,
+        "target_column": target_col,
+    }
+
+    if not SKLEARN_AVAILABLE:
+        return out, {**base_info, "status": "unavailable", "message": "Install scikit-learn: pip install scikit-learn"}
+
+    engagement = out.get("Engagement Status", pd.Series("", index=out.index)).fillna("").astype(str).str.strip().str.upper()
+    train_mask = out["Actual Multiple Readmission"].notna() & ~engagement.isin(EXCLUDED)
+    y = out.loc[train_mask, "Actual Multiple Readmission"].astype(int)
+
+    if int(train_mask.sum()) < 20 or y.nunique() < 2 or int(y.value_counts().min()) < 2:
+        return out, {
+            **base_info,
+            "status": "unavailable",
+            "message": f"Target check: Yes={yes_count}, No={no_count}, Blank/Unknown={unknown_count}. Need at least 20 labeled rows and minimum 2 Yes and 2 No rows.",
+        }
+
+    nums = [c for c in NUM_FEATURES if c in out.columns]
+    cats = [c for c in CAT_FEATURES if c in out.columns]
+    X = out[nums + cats].copy()
+    for c in nums:
+        X[c] = pd.to_numeric(X[c], errors="coerce")
+    for c in cats:
+        X[c] = X[c].fillna("Missing").astype(str).str.slice(0, 250)
+
+    transformers = []
+    if nums:
+        transformers.append(("num", Pipeline([
+            ("imp", SimpleImputer(strategy="median")),
+            ("scale", StandardScaler()),
+        ]), nums))
+    if cats:
+        transformers.append(("cat", Pipeline([
+            ("imp", SimpleImputer(strategy="most_frequent")),
+            ("oh", OneHotEncoder(handle_unknown="ignore", min_frequency=2)),
+        ]), cats))
+
+    pipe = Pipeline([
+        ("prep", ColumnTransformer(transformers)),
+        ("model", LogisticRegression(max_iter=2000, class_weight="balanced", solver="liblinear")),
+    ])
+
+    # Keep every patient's rows in one fold. For Yes rows use extracted member ID;
+    # otherwise use Patient Id. Row fallback is used only when both are missing.
+    patient_group = out.get("Patient Id", pd.Series("", index=out.index)).fillna("").astype(str).str.strip().str.upper()
+    groups = patient_group.copy()
+    has_readmission_member = out["Readmission Member ID"].ne("")
+    groups.loc[has_readmission_member] = out.loc[has_readmission_member, "Readmission Member ID"]
+    missing_group = groups.eq("") | groups.isin({"NAN", "NONE", "<NA>"})
+    groups.loc[missing_group] = [f"ROW_{i}" for i in groups.index[missing_group]]
+    train_groups = groups.loc[train_mask]
+
+    min_class = int(y.value_counts().min())
+    unique_groups = int(train_groups.nunique())
+    folds = min(5, min_class, unique_groups)
+    if folds < 2:
+        return out, {**base_info, "status": "unavailable", "message": "Not enough distinct patient/member groups for validation."}
+
+    try:
+        cv = StratifiedGroupKFold(n_splits=folds, shuffle=True, random_state=42)
+        oof = cross_val_predict(
+            pipe, X.loc[train_mask], y,
+            cv=cv, groups=train_groups,
+            method="predict_proba",
+        )[:, 1]
+        validation = "StratifiedGroupKFold"
+    except Exception:
+        cv = StratifiedKFold(n_splits=folds, shuffle=True, random_state=42)
+        oof = cross_val_predict(pipe, X.loc[train_mask], y, cv=cv, method="predict_proba")[:, 1]
+        validation = "StratifiedKFold fallback"
+
+    predicted = (oof >= threshold).astype(int)
+    info = {
+        **base_info,
+        "status": "trained",
+        "rows": int(train_mask.sum()),
+        "folds": folds,
+        "groups": unique_groups,
+        "validation": validation,
+        "auc": float(roc_auc_score(y, oof)),
+        "accuracy": float(accuracy_score(y, predicted)),
+        "precision": float(precision_score(y, predicted, zero_division=0)),
+        "recall": float(recall_score(y, predicted, zero_division=0)),
+        "f1": float(f1_score(y, predicted, zero_division=0)),
+    }
+
+    pipe.fit(X.loc[train_mask], y)
+    probabilities = pipe.predict_proba(X)[:, 1]
+    out["Logistic Readmission Probability"] = np.round(probabilities * 100, 1)
+    out.loc[train_mask, "Logistic Readmission Probability"] = np.round(oof * 100, 1)
+    out.loc[train_mask, "Logistic Model Basis"] = f"{folds}-fold {validation} out-of-fold"
+    out.loc[~train_mask, "Logistic Model Basis"] = "Full-model probability for unlabeled row"
+    out["Logistic Prediction"] = np.where(
+        out["Logistic Readmission Probability"] >= threshold * 100,
+        "Likely Yes", "Likely No",
+    )
+    out.loc[engagement.isin(EXCLUDED), ["Logistic Readmission Probability", "Logistic Prediction"]] = [np.nan, "Excluded"]
+    return out, info
 
 
 def owner(row):
@@ -261,8 +391,9 @@ if st.button("🚀 Run Assessment",type="primary") or st.session_state.scored is
     with st.spinner("Running LLM and Logistic Regression..."):
         st.session_state.scored,st.session_state.info=score_cached(raw.to_json(orient="split",date_format="iso"),api_key,use_llm,model,batch,only_elevated,use_lr,threshold); st.session_state.run_ts=datetime.now().strftime("%d-%b-%Y %I:%M %p"); st.session_state.signature=sig
 scored=st.session_state.scored; info=st.session_state.info or {}; run_ts=st.session_state.run_ts
+st.caption(f"Target detected → Yes: {info.get('yes', 0)} | No: {info.get('no', 0)} | Blank/Unknown: {info.get('unknown', 0)}")
 if info.get("status")=="trained":
-    st.success(f"Model trained: {info['rows']} rows | Yes {info['yes']} | No {info['no']} | {info['folds']}-fold CV")
+    st.success(f"Model trained: {info['rows']} rows | Yes {info['yes']} | No {info['no']} | {info['folds']}-fold {info.get('validation', 'CV')} | Groups {info.get('groups', 'N/A')}")
     cols=st.columns(5)
     for box,(label,key) in zip(cols,[("ROC-AUC","auc"),("Accuracy","accuracy"),("Precision","precision"),("Recall","recall"),("F1","f1")]): box.metric(label,f"{info[key]:.3f}")
 elif use_lr: st.warning(info.get("message"))
@@ -280,7 +411,7 @@ if q:
 priority=filtered[filtered["Actionable for Call"].fillna(False)&filtered["Priority Level"].eq("HIGH")].sort_values(["Risk Score","Logistic Readmission Probability"],ascending=False,na_position="last")
 mc=st.columns(7); vals=[len(filtered),len(priority),int(filtered["Priority Level"].eq("MODERATE").sum()),int(filtered["Priority Level"].eq("LOW").sum()),int(filtered["Operational Status"].eq("NON_ACTIONABLE").sum()),int(filtered["Operational Status"].eq("EXCLUDED").sum()),int(pd.to_numeric(filtered.get("Total Unresolved Alerts",0),errors="coerce").fillna(0).sum())]
 for b,l,v in zip(mc,["Filtered","Actionable High","Moderate","Low","Stopped/Aborted","Excluded","Unresolved"],vals): b.metric(l,v)
-summary=[c for c in ["Patient Id","Patient Name","Age","Gender","Phone No","Plan Name","Engagement Status","Operational Status","Actionable for Call","AI Severity","Readmission Risk","Risk Score","Priority Level","Risk Rationale","Multiple Readmission Identifier","Actual Multiple Readmission","Logistic Readmission Probability","Logistic Prediction","Logistic Model Basis","Diagnoses","ICD Codes","All Symptoms","Latest Symptom Date","Total Unresolved Alerts","HC Call Completion Status","LCM Call Completion Status","Profile Creation Date","First Admission Date","Latest Admission Date","First Discharge Date","Latest Discharge Date","Days Discharge To First Symptom","Days Discharge To First Alert","Care Owner","Recommended Action"] if c in filtered]
+summary=[c for c in ["Patient Id","Patient Name","Age","Gender","Phone No","Plan Name","Engagement Status","Operational Status","Actionable for Call","AI Severity","Readmission Risk","Risk Score","Priority Level","Risk Rationale","Multiple Readmission Identifier","Actual Multiple Readmission","Readmission Member ID","Logistic Readmission Probability","Logistic Prediction","Logistic Model Basis","Diagnoses","ICD Codes","All Symptoms","Latest Symptom Date","Total Unresolved Alerts","HC Call Completion Status","LCM Call Completion Status","Profile Creation Date","First Admission Date","Latest Admission Date","First Discharge Date","Latest Discharge Date","Days Discharge To First Symptom","Days Discharge To First Alert","Care Owner","Recommended Action"] if c in filtered]
 
 t1,t2,t3,t4,t5=st.tabs(["🚨 Actionable High","👤 Drill-down","📊 All Patients","📈 Model","✉️ Report"])
 with t1:
@@ -294,7 +425,7 @@ with t2:
         cc=st.columns(6)
         for b,l,v in zip(cc,["Severity","Clinical Risk","Risk Score","Logistic %","Actionable","Owner"],[row.get("AI Severity"),row.get("Readmission Risk"),row.get("Risk Score"),row.get("Logistic Readmission Probability"),row.get("Actionable for Call"),row.get("Care Owner")]): b.metric(l,v)
         st.write("**Risk rationale:**",row.get("Risk Rationale")); st.info(row.get("Recommended Action"))
-        detail=["Patient Id","Patient Name","Engagement Status","Total Admissions","All Admission Dates","All Discharge Dates","Admission Discharge Details","Diagnoses","ICD Codes","All Symptoms","Symptoms With Dates","Alert Details","HC Call Details","LCM Call Details","Multiple Readmission Identifier","Logistic Readmission Probability","Logistic Prediction"]
+        detail=["Patient Id","Patient Name","Engagement Status","Total Admissions","All Admission Dates","All Discharge Dates","Admission Discharge Details","Diagnoses","ICD Codes","All Symptoms","Symptoms With Dates","Alert Details","HC Call Details","LCM Call Details","Multiple Readmission Identifier","Readmission Member ID","Logistic Readmission Probability","Logistic Prediction"]
         st.dataframe(pd.DataFrame({"Field":[x for x in detail if x in row.index],"Value":[str(row[x]) for x in detail if x in row.index]}),use_container_width=True,hide_index=True)
 with t3: st.dataframe(filtered[summary],use_container_width=True,hide_index=True,height=560)
 with t4:
