@@ -31,6 +31,8 @@ st.set_page_config(page_title="Post-Discharge Readmission & Severity Monitor", p
 st.title("🩺 Post-Discharge Readmission & Severity Monitor")
 st.caption("LLM clinical severity + Logistic Regression multiple-readmission probability + actionable calling queue")
 
+APP_VERSION = "2026-12-01-target-fix-v3"
+
 SMTP_SERVER, SMTP_PORT = "smtp.sendgrid.net", 587
 DEFAULT_SENDER = "shobnambegum@lupindigitalhealth.com"
 DEFAULT_RECIPIENTS = "operationsteam@lupindigitalhealth.com"
@@ -78,8 +80,10 @@ def load_file(data, name):
         raw = data.decode("utf-8", errors="replace")
         sep = "\t" if "\t" in (raw.splitlines()[0] if raw.splitlines() else "") else ","
         df = pd.read_csv(io.BytesIO(data), sep=sep, low_memory=False)
-    df.columns = [str(x).strip() for x in df.columns]
-    return format_dates(df.loc[:, ~df.columns.duplicated()].copy())
+    df.columns = [str(x).replace("\xa0", " ").replace("\n", " ").replace("\r", " ").strip() for x in df.columns]
+    df.columns = [" ".join(str(x).split()) for x in df.columns]
+    df = df.loc[:, ~df.columns.duplicated()].copy()
+    return format_dates(df)
 
 
 def nval(row, col, default=0.0):
@@ -327,7 +331,7 @@ def action(row):
 
 
 @st.cache_data(show_spinner=False)
-def score_cached(js,api_key,use_llm,model,batch,only_elevated,use_lr,threshold):
+def score_cached(js,api_key,use_llm,model,batch,only_elevated,use_lr,threshold,cache_version):
     df=add_operations(pd.read_json(io.StringIO(js),orient="split")); rows=[r for _,r in df.iterrows()]; results=[fallback(r) for r in rows]
     if use_llm and api_key and genai is not None:
         client=genai.Client(api_key=api_key); candidates=[]
@@ -365,7 +369,13 @@ def send_message(sender,to,cc,bcc,subject,body,attachment,name):
     alt=MIMEMultipart("alternative"); alt.attach(MIMEText("Report attached.","plain","utf-8")); alt.attach(MIMEText(body,"html","utf-8")); m.attach(alt); a=MIMEApplication(attachment,_subtype="vnd.openxmlformats-officedocument.spreadsheetml.sheet"); a.add_header("Content-Disposition","attachment",filename=name); m.attach(a); return m
 
 TODAY=date.today().isoformat()
-for k,v in {"uploaded_bytes":None,"uploaded_name":None,"uploaded_date":None,"scored":None,"info":None,"run_ts":None,"signature":None}.items(): st.session_state.setdefault(k,v)
+for k,v in {"uploaded_bytes":None,"uploaded_name":None,"uploaded_date":None,"scored":None,"info":None,"run_ts":None,"signature":None,"app_version":None}.items(): st.session_state.setdefault(k,v)
+if st.session_state.app_version != APP_VERSION:
+    st.session_state.scored = None
+    st.session_state.info = None
+    st.session_state.signature = None
+    st.session_state.app_version = APP_VERSION
+    st.cache_data.clear()
 if st.session_state.uploaded_bytes is not None and st.session_state.uploaded_date!=TODAY:
     for k in ["uploaded_bytes","uploaded_name","uploaded_date","scored","info"]: st.session_state[k]=None
 
@@ -386,12 +396,26 @@ else:
 
 try: raw=load_file(st.session_state.uploaded_bytes,st.session_state.uploaded_name)
 except Exception as e: st.exception(e); st.stop()
-sig=(use_llm,model,batch,only_elevated,use_lr,threshold)
+
+target_column = next((c for c in raw.columns if " ".join(str(c).replace("\xa0", " ").split()).lower() == "multiple readmission identifier"), None)
+if target_column is None:
+    st.error("Multiple Readmission Identifier column not found. Available columns are shown below.")
+    st.code("\n".join(map(str, raw.columns)))
+    raw_yes = raw_no = 0
+    raw_unknown = len(raw)
+else:
+    raw_target_check = raw[target_column].apply(target)
+    raw_yes = int(raw_target_check.eq(1).sum())
+    raw_no = int(raw_target_check.eq(0).sum())
+    raw_unknown = int(raw_target_check.isna().sum())
+    st.info(f"Uploaded file target check → Yes: {raw_yes} | No: {raw_no} | Blank/Unknown: {raw_unknown} | Column: {target_column}")
+
+sig=(APP_VERSION,use_llm,model,batch,only_elevated,use_lr,threshold)
 if st.button("🚀 Run Assessment",type="primary") or st.session_state.scored is None or sig!=st.session_state.signature:
     with st.spinner("Running LLM and Logistic Regression..."):
-        st.session_state.scored,st.session_state.info=score_cached(raw.to_json(orient="split",date_format="iso"),api_key,use_llm,model,batch,only_elevated,use_lr,threshold); st.session_state.run_ts=datetime.now().strftime("%d-%b-%Y %I:%M %p"); st.session_state.signature=sig
+        st.session_state.scored,st.session_state.info=score_cached(raw.to_json(orient="split",date_format="iso"),api_key,use_llm,model,batch,only_elevated,use_lr,threshold,APP_VERSION); st.session_state.run_ts=datetime.now().strftime("%d-%b-%Y %I:%M %p"); st.session_state.signature=sig
 scored=st.session_state.scored; info=st.session_state.info or {}; run_ts=st.session_state.run_ts
-st.caption(f"Target detected → Yes: {info.get('yes', 0)} | No: {info.get('no', 0)} | Blank/Unknown: {info.get('unknown', 0)}")
+st.caption(f"Model target → Yes: {info.get('yes', raw_yes)} | No: {info.get('no', raw_no)} | Blank/Unknown: {info.get('unknown', raw_unknown)}")
 if info.get("status")=="trained":
     st.success(f"Model trained: {info['rows']} rows | Yes {info['yes']} | No {info['no']} | {info['folds']}-fold {info.get('validation', 'CV')} | Groups {info.get('groups', 'N/A')}")
     cols=st.columns(5)
