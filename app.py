@@ -30,7 +30,7 @@ try:
 except ImportError:
     SKLEARN_AVAILABLE = False
 
-APP_VERSION = "2026-12-01-ondemand-llm-v1"
+APP_VERSION = "2026-12-02-ondemand-llm-v2"
 SMTP_SERVER, SMTP_PORT = "smtp.sendgrid.net", 587
 DEFAULT_SENDER = "shobnambegum@lupindigitalhealth.com"
 DEFAULT_TO = "operationsteam@lupindigitalhealth.com"
@@ -145,9 +145,12 @@ def add_timeline_fields(df):
 
 def readmission_target(value):
     text = clean_text(value).lower()
-    if not text or text in {"nan", "none", "null", "<na>"}: return np.nan
-    if text.startswith("yes"): return 1.0
-    if text.startswith("no"): return 0.0
+    if not text or text in {"nan", "none", "null", "<na>"}:
+        return np.nan
+    if text.startswith("yes"):
+        return 1.0
+    if text.startswith("no"):
+        return 0.0
     return np.nan
 
 
@@ -160,55 +163,78 @@ def fallback_assessment(row, status="FALLBACK", error=""):
     eng = engagement_status(row)
     if eng in EXCLUDED:
         return {
-            "AI Severity":"N/A", "Readmission Risk":"N/A", "Risk Score":np.nan,
-            "Priority Level":"EXCLUDED", "Risk Rationale":"Patient marked DECEASED and excluded from scoring.",
-            "Peak Severity":"N/A", "Latest Documented Severity":"N/A", "Clinical Trend":"Insufficient data",
-            "Clinical Course":"No LLM clinical course was generated.", "LLM Assessment":"No LLM clinical assessment was generated.",
-            "LLM Status":"EXCLUDED", "LLM Error":"",
+            "AI Severity": "N/A", "Readmission Risk": "N/A", "Risk Score": np.nan,
+            "Priority Level": "EXCLUDED", "Risk Rationale": "Patient marked DECEASED and excluded from scoring.",
+            "Peak Severity": "N/A", "Latest Documented Severity": "N/A", "Clinical Trend": "Insufficient data",
+            "Clinical Course": "No LLM clinical course was generated.", "LLM Assessment": "No LLM clinical assessment was generated.",
+            "LLM Status": "EXCLUDED", "LLM Error": "",
         }
-    age=num_value(row,"Age"); critical=num_value(row,"Total Critical Alerts"); unresolved=num_value(row,"Total Unresolved Alerts")
-    emergency=num_value(row,"Total Emergency Suggested"); symptom_count=num_value(row,"Total Symptoms"); admissions=num_value(row,"Total Admissions",1)
-    symptoms=clean_text(row.get("All Symptoms","")).lower(); diagnosis=clean_text(row.get("Diagnoses","")).lower()
-    red=["chest pain","shortness of breath","breathless","bleeding","severe pain","fever","syncope","fainting","confusion","swelling","fluid overload"]
-    high_dx=["ckd","kidney","heart","cardiac","respiratory","sepsis","stroke"]
-    score,reasons=15,[]
-    if critical>0 or emergency>0: score+=45; reasons.append("Critical or emergency alert")
-    if unresolved>0: score+=20; reasons.append(f"{int(unresolved)} unresolved alert(s)")
-    if any(x in symptoms for x in red): score+=35; reasons.append("Red-flag symptom")
-    elif symptom_count>0 and "fine" not in symptoms: score+=15; reasons.append("Active symptom")
-    if any(x in diagnosis for x in high_dx): score+=20; reasons.append("High-acuity recorded diagnosis")
-    if age>=65: score+=15; reasons.append("Age 65+")
-    if admissions>1: score+=10; reasons.append("Repeat admission history")
-    if eng=="DELAYED" or "PENDING" in eng: score+=10; reasons.append(f"Engagement status: {eng}")
-    score=min(100,int(score)); severity,risk,priority=("High","High","HIGH") if score>=65 else (("Moderate","Medium","MODERATE") if score>=38 else ("Low","Low","LOW"))
+    age = num_value(row, "Age")
+    critical = num_value(row, "Total Critical Alerts")
+    unresolved = num_value(row, "Total Unresolved Alerts")
+    emergency = num_value(row, "Total Emergency Suggested")
+    symptom_count = num_value(row, "Total Symptoms")
+    admissions = num_value(row, "Total Admissions", 1)
+    symptoms = clean_text(row.get("All Symptoms", "")).lower()
+    diagnosis = clean_text(row.get("Diagnoses", "")).lower()
+    red = ["chest pain", "shortness of breath", "breathless", "bleeding", "severe pain", "fever", "syncope", "fainting", "confusion", "swelling", "fluid overload"]
+    high_dx = ["ckd", "kidney", "heart", "cardiac", "respiratory", "sepsis", "stroke"]
+    score, reasons = 15, []
+    if critical > 0 or emergency > 0:
+        score += 45
+        reasons.append("Critical or emergency alert")
+    if unresolved > 0:
+        score += 20
+        reasons.append(f"{int(unresolved)} unresolved alert(s)")
+    if any(x in symptoms for x in red):
+        score += 35
+        reasons.append("Red-flag symptom")
+    elif symptom_count > 0 and "fine" not in symptoms:
+        score += 15
+        reasons.append("Active symptom")
+    if any(x in diagnosis for x in high_dx):
+        score += 20
+        reasons.append("High-acuity recorded diagnosis")
+    if age >= 65:
+        score += 15
+        reasons.append("Age 65+")
+    if admissions > 1:
+        score += 10
+        reasons.append("Repeat admission history")
+    if eng == "DELAYED" or "PENDING" in eng:
+        score += 10
+        reasons.append(f"Engagement status: {eng}")
+    score = min(100, int(score))
+    severity, risk, priority = ("High", "High", "HIGH") if score >= 65 else (("Moderate", "Medium", "MODERATE") if score >= 38 else ("Low", "Low", "LOW"))
     return {
-        "AI Severity":severity, "Readmission Risk":risk, "Risk Score":score, "Priority Level":priority,
-        "Risk Rationale":"; ".join(reasons or ["No acute documented signal"]),
-        "Peak Severity":severity, "Latest Documented Severity":severity, "Clinical Trend":"Not assessed by LLM",
-        "Clinical Course":"Gemini did not generate a clinical course for this patient.",
-        "LLM Assessment":"Gemini did not generate a clinical assessment for this patient.",
-        "LLM Status":status, "LLM Error":error,
+        "AI Severity": severity, "Readmission Risk": risk, "Risk Score": score, "Priority Level": priority,
+        "Risk Rationale": "; ".join(reasons or ["No acute documented signal"]),
+        "Peak Severity": severity, "Latest Documented Severity": severity, "Clinical Trend": "Not assessed by LLM",
+        "Clinical Course": "Click 'Generate LLM Clinical Assessment' in Patient Drill-down to generate the formal clinical course.",
+        "LLM Assessment": "On-demand LLM clinical assessment has not been generated for this patient yet.",
+        "LLM Status": status, "LLM Error": error,
     }
 
 
 def compact_record(index, row):
     fields = [
-        "Patient Id","Age","Gender","Engagement Status","Profile Creation Date","First Admission Date","Latest Admission Date",
-        "All Admission Dates","First Discharge Date","Latest Discharge Date","All Discharge Dates","Admission Discharge Details",
-        "Total Admissions","Hospital Names","Specialties","Diagnoses","ICD Codes","First Symptom Date","Latest Symptom Date",
-        "All Symptoms","All Symptom Dates","Symptoms With Dates","Symptom Sources","First Alert Date","Latest Alert Date",
-        "All Alert Dates","Alert Details","Total Alerts","Total Critical Alerts","Total Resolved Alerts","Total Unresolved Alerts",
-        "Total OPD Suggested","Total Emergency Suggested","HC Call Details","LCM Call Details","HC Call Completion Status","LCM Call Completion Status",
+        "Patient Id", "Age", "Gender", "Engagement Status", "Profile Creation Date", "First Admission Date", "Latest Admission Date",
+        "All Admission Dates", "First Discharge Date", "Latest Discharge Date", "All Discharge Dates", "Admission Discharge Details",
+        "Total Admissions", "Hospital Names", "Specialties", "Diagnoses", "ICD Codes", "First Symptom Date", "Latest Symptom Date",
+        "All Symptoms", "All Symptom Dates", "Symptoms With Dates", "Symptom Sources", "First Alert Date", "Latest Alert Date",
+        "All Alert Dates", "Alert Details", "Total Alerts", "Total Critical Alerts", "Total Resolved Alerts", "Total Unresolved Alerts",
+        "Total OPD Suggested", "Total Emergency Suggested", "HC Call Details", "LCM Call Details", "HC Call Completion Status", "LCM Call Completion Status",
     ]
-    return {"row_idx":int(index), **{field:row.get(field,"") for field in fields}}
+    return {"row_idx": int(index), **{field: row.get(field, "") for field in fields}}
 
 
 def llm_assess_batch(items, client, model_name):
     fallback = {item["row_idx"]: fallback_assessment(item["row"]) for item in items}
-    if not items: return fallback
+    if not items:
+        return fallback
     if client is None:
-        return {i:{**v,"LLM Status":"CLIENT_NOT_AVAILABLE","LLM Error":"Gemini client was not initialized."} for i,v in fallback.items()}
-    records=[compact_record(item["row_idx"],item["row"]) for item in items]
+        return {i: {**v, "LLM Status": "CLIENT_NOT_AVAILABLE", "LLM Error": "Gemini client was not initialized."} for i, v in fallback.items()}
+    records = [compact_record(item["row_idx"], item["row"]) for item in items]
     prompt = """You are a clinical post-discharge triage assistant. Assess every supplied patient independently using only the record. Do not diagnose or invent dates, symptoms, improvement, deterioration, or negative findings.
 Reconstruct the documented chronology in formal concise English. State the latest relevant admission, corresponding discharge, and calendar-day length of stay. For each clearly dated symptom or alert, calculate calendar days after discharge and describe the event and concern. Compare later entries such as Better, Fine, Improved, Stable, Same, Persistent, Worse or Deteriorated with the prior event. Separate Peak Severity from Latest Documented Severity. Clinical Trend must be exactly Improving, Stable, Worsening, Fluctuating, No subsequent update, or Insufficient data. Latest documented status is not real-time condition. Engagement status must not determine severity.
 Return only a JSON array. Every item must contain row_idx, severity, readmission_risk, risk_score, rationale, peak_severity, latest_documented_severity, clinical_trend, clinical_course, llm_assessment.
@@ -223,93 +249,169 @@ Latest Documented Severity: [value]
 Clinical Trend: [value]
 Records:\n""" + json.dumps(records, default=str)
     try:
-        response=client.models.generate_content(model=model_name,contents=prompt,config={"response_mime_type":"application/json","temperature":0.1})
-        text=getattr(response,"text",None)
+        response = client.models.generate_content(model=model_name, contents=prompt, config={"response_mime_type": "application/json", "temperature": 0.1})
+        text = getattr(response, "text", None)
         if not text:
-            return {i:{**v,"LLM Status":"EMPTY_RESPONSE","LLM Error":"Gemini returned an empty response."} for i,v in fallback.items()}
-        try: parsed=json.loads(text)
+            return {i: {**v, "LLM Status": "EMPTY_RESPONSE", "LLM Error": "Gemini returned an empty response."} for i, v in fallback.items()}
+        try:
+            parsed = json.loads(text)
         except json.JSONDecodeError as e:
-            msg=f"Gemini JSON parsing failed: {e}. Preview: {text[:500]}"
-            return {i:{**v,"LLM Status":"JSON_ERROR","LLM Error":msg} for i,v in fallback.items()}
-        if isinstance(parsed,dict): parsed=parsed.get("patients") or parsed.get("results") or [parsed]
-        if not isinstance(parsed,list):
-            return {i:{**v,"LLM Status":"INVALID_RESPONSE_FORMAT","LLM Error":"Gemini response was not a JSON array."} for i,v in fallback.items()}
-        out=dict(fallback); returned=set(); valid_sev={"Low","Moderate","High","Critical"}; valid_risk={"Low","Medium","High"}
-        trend_map={x.lower():x for x in ["Improving","Stable","Worsening","Fluctuating","No subsequent update","Insufficient data"]}
+            msg = f"Gemini JSON parsing failed: {e}. Preview: {text[:500]}"
+            return {i: {**v, "LLM Status": "JSON_ERROR", "LLM Error": msg} for i, v in fallback.items()}
+        if isinstance(parsed, dict):
+            parsed = parsed.get("patients") or parsed.get("results") or [parsed]
+        if not isinstance(parsed, list):
+            return {i: {**v, "LLM Status": "INVALID_RESPONSE_FORMAT", "LLM Error": "Gemini response was not a JSON array."} for i, v in fallback.items()}
+        out = dict(fallback)
+        returned = set()
+        valid_sev = {"Low", "Moderate", "High", "Critical"}
+        valid_risk = {"Low", "Medium", "High"}
+        trend_map = {x.lower(): x for x in ["Improving", "Stable", "Worsening", "Fluctuating", "No subsequent update", "Insufficient data"]}
         for entry in parsed:
-            if not isinstance(entry,dict) or "row_idx" not in entry: continue
-            try: idx=int(entry["row_idx"])
-            except Exception: continue
-            if idx not in fallback: continue
-            returned.add(idx); base=fallback[idx]
-            try: score=max(0,min(100,int(float(entry.get("risk_score",base["Risk Score"])))))
-            except Exception: score=int(base["Risk Score"])
-            severity=str(entry.get("severity",base["AI Severity"])).strip().title(); severity=severity if severity in valid_sev else base["AI Severity"]
-            risk=str(entry.get("readmission_risk",base["Readmission Risk"])).strip().title(); risk=risk if risk in valid_risk else base["Readmission Risk"]
-            peak=str(entry.get("peak_severity",severity)).strip().title(); peak=peak if peak in valid_sev else severity
-            latest=str(entry.get("latest_documented_severity","Insufficient data")).strip().title(); latest="Insufficient data" if latest=="Insufficient Data" else latest
-            if latest not in valid_sev|{"Insufficient data"}: latest="Insufficient data"
-            trend=trend_map.get(str(entry.get("clinical_trend","Insufficient data")).strip().lower(),"Insufficient data")
-            priority="HIGH" if severity in {"High","Critical"} or risk=="High" or score>=65 else ("MODERATE" if severity=="Moderate" or risk=="Medium" or score>=38 else "LOW")
-            course=str(entry.get("clinical_course","")).strip() or "Gemini returned no clinical-course text."
-            assessment=str(entry.get("llm_assessment","")).strip() or "Gemini returned no assessment text."
-            out[idx]={
-                "AI Severity":severity,"Readmission Risk":risk,"Risk Score":score,"Priority Level":priority,
-                "Risk Rationale":clean_text(entry.get("rationale",base["Risk Rationale"])),"Peak Severity":peak,
-                "Latest Documented Severity":latest,"Clinical Trend":trend,"Clinical Course":course,
-                "LLM Assessment":assessment,"LLM Status":"SUCCESS","LLM Error":"",
+            if not isinstance(entry, dict) or "row_idx" not in entry:
+                continue
+            try:
+                idx = int(entry["row_idx"])
+            except Exception:
+                continue
+            if idx not in fallback:
+                continue
+            returned.add(idx)
+            base = fallback[idx]
+            try:
+                score = max(0, min(100, int(float(entry.get("risk_score", base["Risk Score"])))))
+            except Exception:
+                score = int(base["Risk Score"])
+            severity = str(entry.get("severity", base["AI Severity"])).strip().title()
+            severity = severity if severity in valid_sev else base["AI Severity"]
+            risk = str(entry.get("readmission_risk", base["Readmission Risk"])).strip().title()
+            risk = risk if risk in valid_risk else base["Readmission Risk"]
+            peak = str(entry.get("peak_severity", severity)).strip().title()
+            peak = peak if peak in valid_sev else severity
+            latest = str(entry.get("latest_documented_severity", "Insufficient data")).strip().title()
+            latest = "Insufficient data" if latest == "Insufficient Data" else latest
+            if latest not in valid_sev | {"Insufficient data"}:
+                latest = "Insufficient data"
+            trend = trend_map.get(str(entry.get("clinical_trend", "Insufficient data")).strip().lower(), "Insufficient data")
+            priority = "HIGH" if severity in {"High", "Critical"} or risk == "High" or score >= 65 else ("MODERATE" if severity == "Moderate" or risk == "Medium" or score >= 38 else "LOW")
+            course = str(entry.get("clinical_course", "")).strip() or "Gemini returned no clinical-course text."
+            assessment = str(entry.get("llm_assessment", "")).strip() or "Gemini returned no assessment text."
+            out[idx] = {
+                "AI Severity": severity, "Readmission Risk": risk, "Risk Score": score, "Priority Level": priority,
+                "Risk Rationale": clean_text(entry.get("rationale", base["Risk Rationale"])), "Peak Severity": peak,
+                "Latest Documented Severity": latest, "Clinical Trend": trend, "Clinical Course": course,
+                "LLM Assessment": assessment, "LLM Status": "SUCCESS", "LLM Error": "",
             }
-        for idx in set(fallback)-returned:
-            out[idx]["LLM Status"]="PATIENT_MISSING_FROM_RESPONSE"; out[idx]["LLM Error"]="Gemini did not return this patient's row_idx."
+        for idx in set(fallback) - returned:
+            out[idx]["LLM Status"] = "PATIENT_MISSING_FROM_RESPONSE"
+            out[idx]["LLM Error"] = "Gemini did not return this patient's row_idx."
         return out
     except Exception as e:
-        msg=f"{type(e).__name__}: {e}"
-        return {i:{**v,"LLM Status":"API_ERROR","LLM Error":msg} for i,v in fallback.items()}
+        msg = f"{type(e).__name__}: {e}"
+        return {i: {**v, "LLM Status": "API_ERROR", "LLM Error": msg} for i, v in fallback.items()}
 
 
 def train_logistic(df, threshold):
-    out=add_timeline_fields(df); target_col=next((c for c in out.columns if clean_text(c).lower()=="multiple readmission identifier"),None)
-    raw=out[target_col] if target_col else pd.Series("",index=out.index)
-    out["Actual Multiple Readmission"]=raw.apply(readmission_target); out["Readmission Member ID"]=raw.apply(extract_member_id)
-    out["Logistic Readmission Probability"]=np.nan; out["Logistic Prediction"]="Not scored"; out["Logistic Model Basis"]=""
-    yes=int(out["Actual Multiple Readmission"].eq(1).sum()); no=int(out["Actual Multiple Readmission"].eq(0).sum()); unknown=int(out["Actual Multiple Readmission"].isna().sum())
-    info={"yes":yes,"no":no,"unknown":unknown,"status":"unavailable"}
-    if not target_col: info["message"]="Multiple Readmission Identifier column not found."; return out,info
-    if not SKLEARN_AVAILABLE: info["message"]="Install scikit-learn: pip install scikit-learn"; return out,info
-    status=out.get("Engagement Status",pd.Series("",index=out.index)).fillna("").astype(str).str.upper(); mask=out["Actual Multiple Readmission"].notna()&~status.isin(EXCLUDED); y=out.loc[mask,"Actual Multiple Readmission"].astype(int)
-    if mask.sum()<20 or y.nunique()<2 or y.value_counts().min()<2:
-        info["message"]=f"Target check: Yes={yes}, No={no}, Blank/Unknown={unknown}. Need at least 20 labeled rows and minimum 2 Yes and 2 No rows."; return out,info
-    nums=[c for c in NUM_FEATURES if c in out]; cats=[c for c in CAT_FEATURES if c in out]; X=out[nums+cats].copy()
-    for c in nums: X[c]=pd.to_numeric(X[c],errors="coerce")
-    for c in cats: X[c]=X[c].fillna("Missing").astype(str).str.slice(0,250)
-    transforms=[]
-    if nums: transforms.append(("num",Pipeline([("imp",SimpleImputer(strategy="median")),("scale",StandardScaler())]),nums))
-    if cats: transforms.append(("cat",Pipeline([("imp",SimpleImputer(strategy="most_frequent")),("oh",OneHotEncoder(handle_unknown="ignore",min_frequency=2))]),cats))
-    pipe=Pipeline([("prep",ColumnTransformer(transforms)),("model",LogisticRegression(max_iter=2000,class_weight="balanced",solver="liblinear"))])
-    groups=out.get("Patient Id",pd.Series("",index=out.index)).fillna("").astype(str).str.upper().str.strip(); groups.loc[out["Readmission Member ID"].ne("")]=out.loc[out["Readmission Member ID"].ne(""),"Readmission Member ID"]
-    missing=groups.eq("")|groups.isin({"NAN","NONE","<NA>"}); groups.loc[missing]=[f"ROW_{i}" for i in groups.index[missing]]; train_groups=groups.loc[mask]
-    folds=min(5,int(y.value_counts().min()),int(train_groups.nunique()))
-    if folds<2: info["message"]="Not enough distinct patient/member groups for validation."; return out,info
-    cv=StratifiedGroupKFold(n_splits=folds,shuffle=True,random_state=42); oof=cross_val_predict(pipe,X.loc[mask],y,cv=cv,groups=train_groups,method="predict_proba")[:,1]; prediction=(oof>=threshold).astype(int)
-    pipe.fit(X.loc[mask],y); probability=pipe.predict_proba(X)[:,1]; out["Logistic Readmission Probability"]=np.round(probability*100,1); out.loc[mask,"Logistic Readmission Probability"]=np.round(oof*100,1)
-    out.loc[mask,"Logistic Model Basis"]=f"{folds}-fold grouped out-of-fold probability"; out.loc[~mask,"Logistic Model Basis"]="Full-model probability for unlabeled row"; out["Logistic Prediction"]=np.where(out["Logistic Readmission Probability"]>=threshold*100,"Likely Yes","Likely No")
-    out.loc[status.isin(EXCLUDED),["Logistic Readmission Probability","Logistic Prediction"]]=[np.nan,"Excluded"]
-    info.update({"status":"trained","rows":int(mask.sum()),"groups":int(train_groups.nunique()),"folds":folds,"auc":float(roc_auc_score(y,oof)),"accuracy":float(accuracy_score(y,prediction)),"precision":float(precision_score(y,prediction,zero_division=0)),"recall":float(recall_score(y,prediction,zero_division=0)),"f1":float(f1_score(y,prediction,zero_division=0))})
-    return out,info
+    out = add_timeline_fields(df)
+    target_col = next((c for c in out.columns if clean_text(c).lower() == "multiple readmission identifier"), None)
+    raw = out[target_col] if target_col else pd.Series("", index=out.index)
+    out["Actual Multiple Readmission"] = raw.apply(readmission_target)
+    out["Readmission Member ID"] = raw.apply(extract_member_id)
+    out["Logistic Readmission Probability"] = np.nan
+    out["Logistic Prediction"] = "Not scored"
+    out["Logistic Model Basis"] = ""
+    yes = int(out["Actual Multiple Readmission"].eq(1).sum())
+    no = int(out["Actual Multiple Readmission"].eq(0).sum())
+    unknown = int(out["Actual Multiple Readmission"].isna().sum())
+    info = {"yes": yes, "no": no, "unknown": unknown, "status": "unavailable"}
+    if not target_col:
+        info["message"] = "Multiple Readmission Identifier column not found."
+        return out, info
+    if not SKLEARN_AVAILABLE:
+        info["message"] = "Install scikit-learn: pip install scikit-learn"
+        return out, info
+    status = out.get("Engagement Status", pd.Series("", index=out.index)).fillna("").astype(str).str.upper()
+    mask = out["Actual Multiple Readmission"].notna() & ~status.isin(EXCLUDED)
+    y = out.loc[mask, "Actual Multiple Readmission"].astype(int)
+    if mask.sum() < 20 or y.nunique() < 2 or y.value_counts().min() < 2:
+        info["message"] = f"Target check: Yes={yes}, No={no}, Blank/Unknown={unknown}. Need at least 20 labeled rows and minimum 2 Yes and 2 No rows."
+        return out, info
+    nums = [c for c in NUM_FEATURES if c in out]
+    cats = [c for c in CAT_FEATURES if c in out]
+    X = out[nums + cats].copy()
+    for c in nums:
+        X[c] = pd.to_numeric(X[c], errors="coerce")
+    for c in cats:
+        X[c] = X[c].fillna("Missing").astype(str).str.slice(0, 250)
+    transforms = []
+    if nums:
+        transforms.append(("num", Pipeline([("imp", SimpleImputer(strategy="median")), ("scale", StandardScaler())]), nums))
+    if cats:
+        transforms.append(("cat", Pipeline([("imp", SimpleImputer(strategy="most_frequent")), ("oh", OneHotEncoder(handle_unknown="ignore", min_frequency=2))]), cats))
+    pipe = Pipeline([("prep", ColumnTransformer(transforms)), ("model", LogisticRegression(max_iter=2000, class_weight="balanced", solver="liblinear"))])
+    groups = out.get("Patient Id", pd.Series("", index=out.index)).fillna("").astype(str).str.upper().str.strip()
+    groups.loc[out["Readmission Member ID"].ne("")] = out.loc[out["Readmission Member ID"].ne(""), "Readmission Member ID"]
+    missing = groups.eq("") | groups.isin({"NAN", "NONE", "<NA>"})
+    groups.loc[missing] = [f"ROW_{i}" for i in groups.index[missing]]
+    train_groups = groups.loc[mask]
+    folds = min(5, int(y.value_counts().min()), int(train_groups.nunique()))
+    if folds < 2:
+        info["message"] = "Not enough distinct patient/member groups for validation."
+        return out, info
+    cv = StratifiedGroupKFold(n_splits=folds, shuffle=True, random_state=42)
+    oof = cross_val_predict(pipe, X.loc[mask], y, cv=cv, groups=train_groups, method="predict_proba")[:, 1]
+    prediction = (oof >= threshold).astype(int)
+    pipe.fit(X.loc[mask], y)
+    probability = pipe.predict_proba(X)[:, 1]
+    out["Logistic Readmission Probability"] = np.round(probability * 100, 1)
+    out.loc[mask, "Logistic Readmission Probability"] = np.round(oof * 100, 1)
+    out.loc[mask, "Logistic Model Basis"] = f"{folds}-fold grouped out-of-fold probability"
+    out.loc[~mask, "Logistic Model Basis"] = "Full-model probability for unlabeled row"
+    out["Logistic Prediction"] = np.where(out["Logistic Readmission Probability"] >= threshold * 100, "Likely Yes", "Likely No")
+    out.loc[status.isin(EXCLUDED), ["Logistic Readmission Probability", "Logistic Prediction"]] = [np.nan, "Excluded"]
+    try:
+        feat_names = pipe.named_steps["prep"].get_feature_names_out()
+        coefs = pipe.named_steps["model"].coef_[0]
+        top_features = (
+            pd.DataFrame({"Feature": feat_names, "Coefficient": coefs})
+            .assign(AbsCoef=lambda d: d["Coefficient"].abs())
+            .sort_values("AbsCoef", ascending=False)
+            .drop(columns=["AbsCoef"])
+            .head(25)
+            .to_dict(orient="records")
+        )
+    except Exception:
+        top_features = []
+    info.update({
+        "status": "trained", "rows": int(mask.sum()), "groups": int(train_groups.nunique()), "folds": folds,
+        "auc": float(roc_auc_score(y, oof)), "accuracy": float(accuracy_score(y, prediction)),
+        "precision": float(precision_score(y, prediction, zero_division=0)),
+        "recall": float(recall_score(y, prediction, zero_division=0)), "f1": float(f1_score(y, prediction, zero_division=0)),
+        "top_features": top_features,
+    })
+    return out, info
 
 
 def care_owner(row):
-    if row.get("Operational Status")!="ACTIONABLE": return "No Active Follow-up"
-    hc,lcm=clean_text(row.get("HC Name","")),clean_text(row.get("LCM Name","")); return lcm if num_value(row,"Total Unresolved Alerts")>0 and lcm else (hc or lcm or "Unassigned")
+    if row.get("Operational Status") != "ACTIONABLE":
+        return "No Active Follow-up"
+    hc, lcm = clean_text(row.get("HC Name", "")), clean_text(row.get("LCM Name", ""))
+    return lcm if num_value(row, "Total Unresolved Alerts") > 0 and lcm else (hc or lcm or "Unassigned")
 
 
 def recommended_action(row):
-    eng=engagement_status(row); name=clean_text(row.get("Patient Name","patient")) or "patient"
-    if eng=="DECEASED": return "No follow-up; the patient is marked DECEASED."
-    if eng in NON_ACTIONABLE: return f"No outbound call; engagement status is {eng}. Retain the clinical course for historical review only."
-    if row.get("Operational Status")!="ACTIONABLE": return f"Verify the engagement status before outreach ({eng or 'blank'})."
-    if row.get("AI Severity") in {"High","Critical"}: return f"Arrange an urgent care-team review for {name}; verify the latest symptoms and unresolved alerts."
-    if row.get("AI Severity")=="Moderate": return f"Prioritize follow-up with {name} and verify the latest documented clinical status."
+    eng = engagement_status(row)
+    name = clean_text(row.get("Patient Name", "patient")) or "patient"
+    if eng == "DECEASED":
+        return "No follow-up; the patient is marked DECEASED."
+    if eng in NON_ACTIONABLE:
+        return f"No outbound call; engagement status is {eng}. Retain the clinical course for historical review only."
+    if row.get("Operational Status") != "ACTIONABLE":
+        return f"Verify the engagement status before outreach ({eng or 'blank'})."
+    if row.get("AI Severity") in {"High", "Critical"}:
+        return f"Arrange an urgent care-team review for {name}; verify the latest symptoms and unresolved alerts."
+    if row.get("AI Severity") == "Moderate":
+        return f"Prioritize follow-up with {name} and verify the latest documented clinical status."
     return f"Continue routine post-discharge follow-up with {name}."
 
 
@@ -317,7 +419,6 @@ def recommended_action(row):
 def score_data(df_json, api_key, use_llm, model_name, batch_size, only_elevated, use_logistic, threshold, cache_version):
     df = add_operational_fields(pd.read_json(io.StringIO(df_json), orient="split"))
     rows = [row for _, row in df.iterrows()]
-    # Bulk processing intentionally uses local fallback only. Gemini is called on-demand in Patient Drill-down.
     results = [fallback_assessment(row, status="ON_DEMAND") for row in rows]
     scored = pd.concat([df.reset_index(drop=True), pd.DataFrame(results)], axis=1)
     if use_logistic:
@@ -330,7 +431,7 @@ def score_data(df_json, api_key, use_llm, model_name, batch_size, only_elevated,
         scored["Logistic Readmission Probability"] = np.nan
         scored["Logistic Prediction"] = "Disabled"
         scored["Logistic Model Basis"] = ""
-        model_info = {"status":"disabled", "message":"Logistic Regression disabled.", "yes":0, "no":0, "unknown":len(scored)}
+        model_info = {"status": "disabled", "message": "Logistic Regression disabled.", "yes": 0, "no": 0, "unknown": len(scored)}
     model_info["llm_mode"] = "On-demand per selected patient"
     scored["Care Owner"] = scored.apply(care_owner, axis=1)
     scored["Recommended Action"] = scored.apply(recommended_action, axis=1)
@@ -349,143 +450,333 @@ def generate_selected_patient_llm(patient, api_key, model_name):
     return result.get(0, fallback_assessment(patient, status="PATIENT_MISSING_FROM_RESPONSE", error="No selected-patient response returned."))
 
 
+def apply_cached_llm_updates(df, cache):
+    if not cache:
+        return df
+    out = df.copy()
+    llm_cols = [
+        "AI Severity", "Readmission Risk", "Risk Score", "Priority Level",
+        "Risk Rationale", "Peak Severity", "Latest Documented Severity",
+        "Clinical Trend", "Clinical Course", "LLM Assessment",
+        "LLM Status", "LLM Error",
+    ]
+    for idx, res in cache.items():
+        if idx in out.index:
+            for col in llm_cols:
+                if col in res:
+                    out.at[idx, col] = res[col]
+            out.at[idx, "Recommended Action"] = recommended_action(out.loc[idx])
+    return out
+
+
 def valid_email(value):
-    email=parseaddr(clean_text(value))[1]; return bool(email and "@" in email and "." in email.split("@")[-1])
+    email = parseaddr(clean_text(value))[1]
+    return bool(email and "@" in email and "." in email.split("@")[-1])
 
 
 def email_list(value):
-    return list(dict.fromkeys(x.strip() for x in str(value or "").replace(";",",").split(",") if valid_email(x)))
+    return list(dict.fromkeys(x.strip() for x in str(value or "").replace(";", ",").split(",") if valid_email(x)))
 
 
-def excel_report(priority,all_df):
-    output=io.BytesIO()
-    with pd.ExcelWriter(output,engine="openpyxl") as writer:
-        priority.to_excel(writer,sheet_name="Actionable_High_Priority",index=False); all_df.to_excel(writer,sheet_name="All_Assessed_Patients",index=False)
-        for sheet in writer.book.worksheets: sheet.freeze_panes="A2"; sheet.auto_filter.ref=sheet.dimensions
+def excel_report(priority, all_df):
+    output = io.BytesIO()
+    with pd.ExcelWriter(output, engine="openpyxl") as writer:
+        priority.to_excel(writer, sheet_name="Actionable_High_Priority", index=False)
+        all_df.to_excel(writer, sheet_name="All_Assessed_Patients", index=False)
+        for sheet in writer.book.worksheets:
+            sheet.freeze_panes = "A2"
+            sheet.auto_filter.ref = sheet.dimensions
     return output.getvalue()
 
 
-def html_report(priority,all_df,run_time):
-    rows="".join("<tr>"+"".join(f"<td>{escape(str(r.get(c,'')))}</td>" for c in ["Patient Id","Patient Name","AI Severity","Peak Severity","Latest Documented Severity","Clinical Trend","LLM Status","Risk Score","Care Owner"])+"</tr>" for _,r in priority.head(100).iterrows())
-    return f"<html><body style='font-family:Arial'><h2>Actionable Post-Discharge High-Risk Report</h2><p>{escape(run_time)} | Total: {len(all_df)} | Actionable High: {len(priority)}</p><table border='1' cellpadding='5'><tr><th>Patient ID</th><th>Name</th><th>Severity</th><th>Peak</th><th>Latest</th><th>Trend</th><th>LLM Status</th><th>Score</th><th>Owner</th></tr>{rows or '<tr><td colspan="9">No actionable high-priority patients.</td></tr>'}</table><p>AI and model outputs support triage and require care-team review.</p></body></html>"
+def html_report(priority, all_df, run_time):
+    rows = "".join(
+        "<tr>" + "".join(
+            f"<td>{escape(str(r.get(c, '')))}</td>"
+            for c in ["Patient Id", "Patient Name", "AI Severity", "Peak Severity", "Latest Documented Severity", "Clinical Trend", "LLM Status", "Risk Score", "Care Owner"]
+        ) + "</tr>"
+        for _, r in priority.head(100).iterrows()
+    )
+    return f"<html><body style='font-family:Arial'><h2>Actionable Post-Discharge High-Risk Report</h2><p>{escape(run_time)} | Total: {len(all_df)} | Actionable High: {len(priority)}</p><table border='1' cellpadding='5'><tr><th>Patient ID</th><th>Name</th><th>Severity</th><th>Peak</th><th>Latest</th><th>Trend</th><th>LLM Status</th><th>Score</th><th>Owner</th></tr>{rows or '<tr><td colspan=\"9\">No actionable high-priority patients.</td></tr>'}</table><p>AI and model outputs support triage and require care-team review.</p></body></html>"
 
 
-def create_email(sender,recipients,cc,bcc,body,attachment,attachment_name):
-    message=MIMEMultipart("mixed"); message["From"]=formataddr(("Post-Discharge Care Monitor",sender)); message["To"]=", ".join(recipients); message["Subject"]=f"Post-Discharge Actionable High-Risk Report - {date.today().isoformat()}"
-    if cc: message["Cc"]=", ".join(cc)
-    if bcc: message["Bcc"]=", ".join(bcc)
-    alt=MIMEMultipart("alternative"); alt.attach(MIMEText("The post-discharge report is attached.","plain","utf-8")); alt.attach(MIMEText(body,"html","utf-8")); message.attach(alt)
-    part=MIMEApplication(attachment,_subtype="vnd.openxmlformats-officedocument.spreadsheetml.sheet"); part.add_header("Content-Disposition","attachment",filename=attachment_name); message.attach(part); return message
+def create_email(sender, recipients, cc, bcc, body, attachment, attachment_name):
+    message = MIMEMultipart("mixed")
+    message["From"] = formataddr(("Post-Discharge Care Monitor", sender))
+    message["To"] = ", ".join(recipients)
+    message["Subject"] = f"Post-Discharge Actionable High-Risk Report - {date.today().isoformat()}"
+    if cc:
+        message["Cc"] = ", ".join(cc)
+    if bcc:
+        message["Bcc"] = ", ".join(bcc)
+    alt = MIMEMultipart("alternative")
+    alt.attach(MIMEText("The post-discharge report is attached.", "plain", "utf-8"))
+    alt.attach(MIMEText(body, "html", "utf-8"))
+    message.attach(alt)
+    part = MIMEApplication(attachment, _subtype="vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    part.add_header("Content-Disposition", "attachment", filename=attachment_name)
+    message.attach(part)
+    return message
 
 
-TODAY=date.today().isoformat()
-for key,value in {"uploaded_bytes":None,"uploaded_name":None,"uploaded_date":None,"scored":None,"model_info":None,"signature":None,"run_time":None,"app_version":None,"patient_llm_cache":{}}.items(): st.session_state.setdefault(key,value)
-if st.session_state.app_version!=APP_VERSION:
-    st.session_state.scored=None; st.session_state.model_info=None; st.session_state.signature=None; st.session_state.patient_llm_cache={}; st.session_state.app_version=APP_VERSION; st.cache_data.clear()
-if st.session_state.uploaded_bytes is not None and st.session_state.uploaded_date!=TODAY:
-    for key in ["uploaded_bytes","uploaded_name","uploaded_date","scored","model_info"]: st.session_state[key]=None
+TODAY = date.today().isoformat()
+for key, value in {"uploaded_bytes": None, "uploaded_name": None, "uploaded_date": None, "scored": None, "model_info": None, "signature": None, "run_time": None, "app_version": None, "patient_llm_cache": {}}.items():
+    st.session_state.setdefault(key, value)
+if st.session_state.app_version != APP_VERSION:
+    st.session_state.scored = None
+    st.session_state.model_info = None
+    st.session_state.signature = None
+    st.session_state.patient_llm_cache = {}
+    st.session_state.app_version = APP_VERSION
+    st.cache_data.clear()
+if st.session_state.uploaded_bytes is not None and st.session_state.uploaded_date != TODAY:
+    for key in ["uploaded_bytes", "uploaded_name", "uploaded_date", "scored", "model_info"]:
+        st.session_state[key] = None
+    st.session_state.patient_llm_cache = {}
 
 with st.sidebar:
-    st.header("⚙️ Settings"); api_key=st.text_input("Gemini API Key",value=get_secret("GEMINI_API_KEY"),type="password"); use_llm=True; model_name=st.selectbox("Gemini Model",["gemini-3.8-flash"]); batch_size=1; only_elevated=True; st.caption("Gemini runs only when you click Generate LLM Clinical Assessment for a selected patient.")
-    st.divider(); st.subheader("📈 Logistic Regression"); use_logistic=st.checkbox("Use Multiple Readmission model",value=True); threshold=st.slider("Likely Yes threshold",0.30,0.80,0.50,0.05)
-    st.divider(); st.subheader("✉️ SendGrid"); sendgrid_key=st.text_input("SendGrid API Key",value=get_secret("SENDGRID_API_KEY") or get_secret("SENDER_PASSWORD"),type="password"); sender_email=st.text_input("Verified Sender",value=get_secret("SENDER_EMAIL",DEFAULT_SENDER)); to_raw=st.text_input("To",value=get_secret("REPORT_TO_EMAILS",DEFAULT_TO)); cc_raw=st.text_input("CC"); bcc_raw=st.text_input("BCC",value=get_secret("REPORT_BCC_EMAILS",DEFAULT_BCC))
+    st.header("⚙️ Settings")
+    api_key = st.text_input("Gemini API Key", value=get_secret("GEMINI_API_KEY"), type="password")
+    use_llm = True
+    model_name = st.selectbox("Gemini Model", ["gemini-2.5-flash", "gemini-2.5-pro"], index=0)
+    batch_size = 1
+    only_elevated = True
+    st.caption("Gemini runs only when you click Generate LLM Clinical Assessment for a selected patient.")
+    st.divider()
+    st.subheader("📈 Logistic Regression")
+    use_logistic = st.checkbox("Use Multiple Readmission model", value=True)
+    threshold = st.slider("Likely Yes threshold", 0.30, 0.80, 0.50, 0.05)
+    st.divider()
+    st.subheader("✉️ SendGrid")
+    sendgrid_key = st.text_input("SendGrid API Key", value=get_secret("SENDGRID_API_KEY") or get_secret("SENDER_PASSWORD"), type="password")
+    sender_email = st.text_input("Verified Sender", value=get_secret("SENDER_EMAIL", DEFAULT_SENDER))
+    to_raw = st.text_input("To", value=get_secret("REPORT_TO_EMAILS", DEFAULT_TO))
+    cc_raw = st.text_input("CC")
+    bcc_raw = st.text_input("BCC", value=get_secret("REPORT_BCC_EMAILS", DEFAULT_BCC))
 
 if st.session_state.uploaded_bytes is None:
-    uploaded=st.file_uploader("Upload patient file",type=["csv","tsv","txt","xlsx","xls"])
-    if uploaded is None: st.info("Upload the patient data file to begin."); st.stop()
-    st.session_state.uploaded_bytes=uploaded.getvalue(); st.session_state.uploaded_name=uploaded.name; st.session_state.uploaded_date=TODAY; st.rerun()
+    uploaded = st.file_uploader("Upload patient file", type=["csv", "tsv", "txt", "xlsx", "xls"])
+    if uploaded is None:
+        st.info("Upload the patient data file to begin.")
+        st.stop()
+    st.session_state.uploaded_bytes = uploaded.getvalue()
+    st.session_state.uploaded_name = uploaded.name
+    st.session_state.uploaded_date = TODAY
+    st.session_state.patient_llm_cache = {}
+    st.rerun()
 else:
-    c1,c2,c3=st.columns([4,2,1]); c1.success(st.session_state.uploaded_name); c2.info(TODAY)
+    c1, c2, c3 = st.columns([4, 2, 1])
+    c1.success(st.session_state.uploaded_name)
+    c2.info(TODAY)
     if c3.button("Remove"):
-        for key in ["uploaded_bytes","uploaded_name","uploaded_date","scored","model_info"]: st.session_state[key]=None
+        for key in ["uploaded_bytes", "uploaded_name", "uploaded_date", "scored", "model_info"]:
+            st.session_state[key] = None
+        st.session_state.patient_llm_cache = {}
         st.rerun()
 
-try: raw_df=load_file(st.session_state.uploaded_bytes,st.session_state.uploaded_name,APP_VERSION)
-except Exception as error: st.exception(error); st.stop()
-target_col=next((c for c in raw_df.columns if clean_text(c).lower()=="multiple readmission identifier"),None)
+try:
+    raw_df = load_file(st.session_state.uploaded_bytes, st.session_state.uploaded_name, APP_VERSION)
+except Exception as error:
+    st.exception(error)
+    st.stop()
+target_col = next((c for c in raw_df.columns if clean_text(c).lower() == "multiple readmission identifier"), None)
 if target_col:
-    check=raw_df[target_col].apply(readmission_target); st.info(f"Uploaded file target check → Yes: {int(check.eq(1).sum())} | No: {int(check.eq(0).sum())} | Blank/Unknown: {int(check.isna().sum())}")
-else: st.warning("Multiple Readmission Identifier column was not found. Clinical-course assessment can still run.")
+    check = raw_df[target_col].apply(readmission_target)
+    st.info(f"Uploaded file target check → Yes: {int(check.eq(1).sum())} | No: {int(check.eq(0).sum())} | Blank/Unknown: {int(check.isna().sum())}")
+else:
+    st.warning("Multiple Readmission Identifier column was not found. Clinical-course assessment can still run.")
 
-signature=(APP_VERSION,use_llm,model_name,batch_size,only_elevated,use_logistic,threshold)
-if st.button("🚀 Run Assessment",type="primary") or st.session_state.scored is None or signature!=st.session_state.signature:
+signature = (APP_VERSION, use_llm, model_name, batch_size, only_elevated, use_logistic, threshold)
+if st.button("🚀 Run Assessment", type="primary") or st.session_state.scored is None or signature != st.session_state.signature:
     with st.spinner("Generating formal clinical courses and readmission probabilities..."):
-        scored,model_info=score_data(raw_df.to_json(orient="split",date_format="iso"),api_key,use_llm,model_name,batch_size,only_elevated,use_logistic,threshold,APP_VERSION); st.session_state.scored=scored; st.session_state.model_info=model_info; st.session_state.signature=signature; st.session_state.run_time=datetime.now().strftime("%d-%b-%Y %I:%M %p")
+        scored, model_info = score_data(raw_df.to_json(orient="split", date_format="iso"), api_key, use_llm, model_name, batch_size, only_elevated, use_logistic, threshold, APP_VERSION)
+        st.session_state.scored = scored
+        st.session_state.model_info = model_info
+        st.session_state.signature = signature
+        st.session_state.run_time = datetime.now().strftime("%d-%b-%Y %I:%M %p")
 
-scored=st.session_state.scored; model_info=st.session_state.model_info or {}; run_time=st.session_state.run_time or datetime.now().strftime("%d-%b-%Y %I:%M %p")
+scored = apply_cached_llm_updates(st.session_state.scored, st.session_state.patient_llm_cache)
+model_info = st.session_state.model_info or {}
+run_time = st.session_state.run_time or datetime.now().strftime("%d-%b-%Y %I:%M %p")
 st.caption("LLM mode: On-demand. Bulk assessment does not consume Gemini requests.")
-if model_info.get("status")=="trained":
-    st.success(f"Logistic model trained on {model_info['rows']} rows using {model_info['folds']}-fold grouped validation."); boxes=st.columns(5)
-    for box,(label,key) in zip(boxes,[("ROC-AUC","auc"),("Accuracy","accuracy"),("Precision","precision"),("Recall","recall"),("F1","f1")]): box.metric(label,f"{model_info[key]:.3f}")
-elif use_logistic: st.warning(model_info.get("message","Logistic model unavailable."))
+if model_info.get("status") == "trained":
+    st.success(f"Logistic model trained on {model_info['rows']} rows using {model_info['folds']}-fold grouped validation.")
+    boxes = st.columns(5)
+    for box, (label, key) in zip(boxes, [("ROC-AUC", "auc"), ("Accuracy", "accuracy"), ("Precision", "precision"), ("Recall", "recall"), ("F1", "f1")]):
+        box.metric(label, f"{model_info[key]:.3f}")
+elif use_logistic:
+    st.warning(model_info.get("message", "Logistic model unavailable."))
 
-filtered=scored.copy(); specs=[("Priority Level","Priority"),("AI Severity","Severity"),("Clinical Trend","Clinical Trend"),("LLM Status","LLM Status"),("Engagement Status","Engagement"),("Operational Status","Actionability")]
-for box,(column,label) in zip(st.columns(6),specs):
-    options=sorted(filtered[column].dropna().astype(str).unique()) if column in filtered else []; selected=box.multiselect(label,options)
-    if selected: filtered=filtered[filtered[column].astype(str).isin(selected)]
-query=st.text_input("Search Patient ID, Name, Diagnosis or ICD").strip().lower()
+filtered = scored.copy()
+specs = [("Priority Level", "Priority"), ("AI Severity", "Severity"), ("Clinical Trend", "Clinical Trend"), ("LLM Status", "LLM Status"), ("Engagement Status", "Engagement"), ("Operational Status", "Actionability")]
+for box, (column, label) in zip(st.columns(6), specs):
+    options = sorted(filtered[column].dropna().astype(str).unique()) if column in filtered else []
+    selected = box.multiselect(label, options)
+    if selected:
+        filtered = filtered[filtered[column].astype(str).isin(selected)]
+query = st.text_input("Search Patient ID, Name, Diagnosis or ICD").strip().lower()
 if query:
-    mask=pd.Series(False,index=filtered.index)
-    for column in ["Patient Id","Patient Name","Diagnoses","ICD Codes"]:
-        if column in filtered: mask|=filtered[column].astype(str).str.lower().str.contains(query,regex=False)
-    filtered=filtered[mask]
+    mask = pd.Series(False, index=filtered.index)
+    for column in ["Patient Id", "Patient Name", "Diagnoses", "ICD Codes"]:
+        if column in filtered:
+            mask |= filtered[column].astype(str).str.lower().str.contains(query, regex=False)
+    filtered = filtered[mask]
 
-priority=filtered[filtered["Actionable for Call"].fillna(False)&filtered["Priority Level"].eq("HIGH")].sort_values(["Risk Score","Logistic Readmission Probability"],ascending=False,na_position="last")
-boxes=st.columns(7); values=[len(filtered),len(priority),int(filtered["Priority Level"].eq("MODERATE").sum()),int(filtered["Priority Level"].eq("LOW").sum()),int(filtered["Operational Status"].eq("NON_ACTIONABLE").sum()),int(filtered["Operational Status"].eq("EXCLUDED").sum()),int(pd.to_numeric(filtered.get("Total Unresolved Alerts",0),errors="coerce").fillna(0).sum())]
-for box,label,value in zip(boxes,["Filtered","Actionable High","Moderate","Low","Stopped/Aborted","Excluded","Unresolved"],values): box.metric(label,value)
-summary_cols=[c for c in ["Patient Id","Patient Name","Age","Gender","Phone No","Engagement Status","LLM Status","LLM Error","AI Severity","Peak Severity","Latest Documented Severity","Clinical Trend","Risk Score","Priority Level","Clinical Course","LLM Assessment","Risk Rationale","Hospital Stay Days","Days Discharge To First Symptom","Days Discharge To Latest Symptom","Days Discharge To First Alert","Days Discharge To Latest Alert","Logistic Readmission Probability","Logistic Prediction","Care Owner","Recommended Action"] if c in filtered]
+priority = filtered[filtered["Actionable for Call"].fillna(False) & filtered["Priority Level"].eq("HIGH")].sort_values(["Risk Score", "Logistic Readmission Probability"], ascending=False, na_position="last")
+boxes = st.columns(7)
+values = [len(filtered), len(priority), int(filtered["Priority Level"].eq("MODERATE").sum()), int(filtered["Priority Level"].eq("LOW").sum()), int(filtered["Operational Status"].eq("NON_ACTIONABLE").sum()), int(filtered["Operational Status"].eq("EXCLUDED").sum()), int(pd.to_numeric(filtered.get("Total Unresolved Alerts", 0), errors="coerce").fillna(0).sum())]
+for box, label, value in zip(boxes, ["Filtered", "Actionable High", "Moderate", "Low", "Stopped/Aborted", "Excluded", "Unresolved"], values):
+    box.metric(label, value)
+summary_cols = [c for c in ["Patient Id", "Patient Name", "Age", "Gender", "Phone No", "Engagement Status", "LLM Status", "LLM Error", "AI Severity", "Peak Severity", "Latest Documented Severity", "Clinical Trend", "Risk Score", "Priority Level", "Clinical Course", "LLM Assessment", "Risk Rationale", "Hospital Stay Days", "Days Discharge To First Symptom", "Days Discharge To Latest Symptom", "Days Discharge To First Alert", "Days Discharge To Latest Alert", "Logistic Readmission Probability", "Logistic Prediction", "Care Owner", "Recommended Action"] if c in filtered]
 
-t1,t2,t3,t4,t5=st.tabs(["🚨 Actionable High","👤 Patient Drill-down","📊 All Patients","📈 Model","✉️ Report"])
+t1, t2, t3, t4, t5 = st.tabs(["🚨 Actionable High", "👤 Patient Drill-down", "📊 All Patients", "📈 Model", "✉️ Report"])
 with t1:
-    if priority.empty: st.info("No actionable high-priority patients.")
-    else: st.dataframe(priority[summary_cols],use_container_width=True,hide_index=True,height=520)
-    st.download_button("Download Priority CSV",priority.to_csv(index=False).encode("utf-8-sig"),f"actionable_high_{TODAY}.csv","text/csv")
-with t2:
-    if filtered.empty: st.info("No patients found.")
+    if priority.empty:
+        st.info("No actionable high-priority patients.")
     else:
-        labels=filtered.apply(lambda r:f"{r.get('Patient Id','')} | {r.get('Patient Name','')} | {r.get('AI Severity','')} | {r.get('Clinical Trend','')} | {r.get('LLM Status','')}",axis=1).tolist(); selected=st.selectbox("Select patient",range(len(labels)),format_func=lambda i:labels[i]); patient=filtered.iloc[selected]
-        cards=st.columns(6); vals=[patient.get("Peak Severity","N/A"),patient.get("Latest Documented Severity","N/A"),patient.get("Clinical Trend","N/A"),patient.get("Risk Score","N/A"),patient.get("Logistic Readmission Probability","N/A"),patient.get("Care Owner","N/A")]
-        for box,label,value in zip(cards,["Peak Severity","Latest Severity","Trend","Risk Score","Logistic %","Owner"],vals): box.metric(label,value)
-        st.markdown("### 🤖 LLM Clinical Assessment")
-        patient_key = clean_text(patient.get("Patient Id", "")) or f"ROW_{selected}"
-        cached_llm = st.session_state.patient_llm_cache.get(patient_key)
-        if st.button("🤖 Generate LLM Clinical Assessment", type="primary", key=f"generate_llm_{patient_key}"):
-            with st.spinner("Generating clinical course for the selected patient only..."):
-                llm_result = generate_selected_patient_llm(patient, api_key, model_name)
-                st.session_state.patient_llm_cache[patient_key] = llm_result
-                cached_llm = llm_result
-        if cached_llm:
-            llm_status = str(cached_llm.get("LLM Status", "UNKNOWN"))
-            if llm_status == "SUCCESS":
-                st.success("LLM Status: SUCCESS")
-            else:
-                st.error(f"LLM Status: {llm_status}")
-                error = str(cached_llm.get("LLM Error", "")).strip()
-                if error:
-                    st.code(error)
-            st.markdown(str(cached_llm.get("Clinical Course", "No clinical course available.")).replace("\n", "  \n"))
-            st.markdown("**LLM Assessment:**")
-            st.write(cached_llm.get("LLM Assessment", ""))
-            llm_cards = st.columns(3)
-            llm_cards[0].metric("LLM Peak Severity", cached_llm.get("Peak Severity", "N/A"))
-            llm_cards[1].metric("LLM Latest Severity", cached_llm.get("Latest Documented Severity", "N/A"))
-            llm_cards[2].metric("LLM Trend", cached_llm.get("Clinical Trend", "N/A"))
-        else:
-            st.info("Select this button to generate the formal admission → discharge → post-discharge symptom timeline for this patient. No Gemini request has been used yet.")
-        st.info(f"Recommended Action: {patient.get('Recommended Action','')}")
-        details=["Patient Id","Patient Name","Engagement Status","First Admission Date","Latest Admission Date","All Admission Dates","First Discharge Date","Latest Discharge Date","All Discharge Dates","Admission Discharge Details","Symptoms With Dates","All Symptom Dates","All Symptoms","Alert Details","Diagnoses","ICD Codes","HC Call Details","LCM Call Details","Multiple Readmission Identifier","Logistic Readmission Probability","Logistic Prediction"]
-        present=[x for x in details if x in patient.index]
-        with st.expander("Source data used for the assessment"): st.dataframe(pd.DataFrame({"Field":present,"Value":[str(patient[x]) for x in present]}),use_container_width=True,hide_index=True)
-with t3: st.dataframe(filtered[summary_cols],use_container_width=True,hide_index=True,height=560)
-with t4: st.code("Yes - Member ID... = 1\nNo = 0\nBlank/other = excluded from training"); st.write("Grouped validation keeps repeated patient/member records in the same fold. The target and member ID are not predictors."); st.json(model_info)
+        st.dataframe(priority[summary_cols], use_container_width=True, hide_index=True, height=520)
+    st.download_button("Download Priority CSV", priority.to_csv(index=False).encode("utf-8-sig"), f"actionable_high_{TODAY}.csv", "text/csv")
+
+with t2:
+    if filtered.empty:
+        st.info("No matching patients found.")
+    else:
+        row_indices = filtered.index.tolist()
+        labels = [
+            f"{filtered.loc[i].get('Patient Id', '')} | {filtered.loc[i].get('Patient Name', '')} | "
+            f"{filtered.loc[i].get('Priority Level', '')} ({filtered.loc[i].get('Risk Score', 'N/A')}) | "
+            f"Readm: {filtered.loc[i].get('Logistic Readmission Probability', 'N/A')}%"
+            for i in row_indices
+        ]
+        chosen_pos = st.selectbox("Select patient", range(len(row_indices)), format_func=lambda pos: labels[pos])
+        patient_idx = row_indices[chosen_pos]
+        patient = filtered.loc[patient_idx]
+
+        btn_col1, btn_col2 = st.columns([2, 4])
+        if btn_col1.button("✨ Generate LLM Clinical Assessment", type="primary", key=f"llm_btn_{patient_idx}"):
+            with st.spinner("Generating formal clinical course with Gemini..."):
+                llm_res = generate_selected_patient_llm(patient, api_key, model_name)
+                st.session_state.patient_llm_cache[patient_idx] = llm_res
+                st.rerun()
+        btn_col2.caption(f"LLM Status: **{patient.get('LLM Status', 'ON_DEMAND')}** | Model: `{model_name}`")
+
+        if clean_text(patient.get("LLM Error", "")):
+            st.error(f"LLM Error: {patient.get('LLM Error')}")
+
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("AI Severity / Priority", f"{patient.get('AI Severity', 'N/A')} ({patient.get('Priority Level', 'N/A')})")
+        m2.metric("Peak → Latest Severity", f"{patient.get('Peak Severity', 'N/A')} → {patient.get('Latest Documented Severity', 'N/A')}")
+        prob_val = patient.get("Logistic Readmission Probability")
+        m3.metric("Readmission Prob", f"{prob_val}%" if pd.notna(prob_val) else "N/A")
+        m4.metric("Care Owner", patient.get("Care Owner", "Unassigned"))
+
+        st.markdown(f"**Clinical Trend:** {patient.get('Clinical Trend', 'N/A')} | **Risk Rationale:** {patient.get('Risk Rationale', '')}")
+        st.info(f"💬 **Recommended Action:** {patient.get('Recommended Action', '')}")
+
+        c_left, c_right = st.columns(2)
+        with c_left:
+            st.subheader("📋 Clinical Course")
+            st.text_area("Chronology", value=str(patient.get("Clinical Course", "")), height=220, disabled=True, label_visibility="collapsed")
+        with c_right:
+            st.subheader("🩺 LLM Assessment")
+            st.text_area("Assessment", value=str(patient.get("LLM Assessment", "")), height=220, disabled=True, label_visibility="collapsed")
+
+        detail_sections = {
+            "👤 Profile & Plan": [
+                "Patient Id", "Patient Name", "Gender", "Age", "Phone No", "Alternate No",
+                "Email Id", "Profile Creation Date", "Status", "Engagement Status",
+                "Operational Status", "Patient Type", "Blood Group", "Plan Name",
+                "Insurance Provider", "Insurance Policy Number",
+            ],
+            "🏥 Admission, Discharge & Diagnosis": [
+                "Total Admissions", "First Admission Date", "Latest Admission Date", "All Admission Dates",
+                "First Discharge Date", "Latest Discharge Date", "All Discharge Dates",
+                "Hospital Stay Days", "Admission Discharge Details", "Hospital Names",
+                "Hospital Cities", "Specialties", "Diagnoses", "ICD Codes",
+                "Multiple Readmission Identifier", "Actual Multiple Readmission",
+                "Readmission Member ID", "Logistic Readmission Probability",
+                "Logistic Prediction", "Logistic Model Basis",
+            ],
+            "🩺 Symptoms & Alerts": [
+                "Total Symptoms", "First Symptom Date", "Latest Symptom Date",
+                "Days Discharge To First Symptom", "Days Discharge To Latest Symptom",
+                "All Symptoms", "All Symptom Dates", "Symptoms With Dates", "Symptom Sources",
+                "Total Alerts", "Total Critical Alerts", "Total Non Critical Alerts",
+                "Total Resolved Alerts", "Total Unresolved Alerts",
+                "Total OPD Suggested", "Total Emergency Suggested",
+                "First Alert Date", "Latest Alert Date",
+                "Days Discharge To First Alert", "Days Discharge To Latest Alert",
+                "All Alert Dates", "Alert Details",
+            ],
+            "📞 HC & LCM Care Follow-up": [
+                "LCM Name", "LCM Onboarding Date", "LCM First Call Attempt", "LCM First Call Completed",
+                "LCM Total Call Attempts", "LCM Total Calls Completed", "LCM Call Details",
+                "LCM Call Attempt Status", "LCM Call Completion Status",
+                "HC Name", "HC Onboarding Date", "HC First Call Attempt", "HC First Call Completed",
+                "HC Total Call Attempts", "HC Total Calls Completed", "HC Call Details",
+                "HC Call Attempt Status", "HC Call Completion Status",
+            ],
+        }
+        for sec_title, sec_fields in detail_sections.items():
+            present = [f for f in sec_fields if f in patient.index]
+            if present:
+                with st.expander(sec_title, expanded=(sec_title == "🩺 Symptoms & Alerts")):
+                    sec_df = pd.DataFrame({"Field": present, "Value": [str(patient[f]) for f in present]})
+                    st.dataframe(sec_df, use_container_width=True, hide_index=True)
+
+with t3:
+    st.dataframe(filtered[summary_cols], use_container_width=True, hide_index=True, height=520)
+
+with t4:
+    st.subheader("📈 Logistic Regression Model Summary")
+    st.json({k: v for k, v in model_info.items() if k != "top_features"})
+    top_feats = model_info.get("top_features", [])
+    if top_feats:
+        st.markdown("**Top Logistic Regression Feature Coefficients**")
+        st.dataframe(pd.DataFrame(top_feats), use_container_width=True, hide_index=True)
+
 with t5:
-    report_bytes=excel_report(priority,filtered); report_html=html_report(priority,filtered,run_time); report_name=f"Post_Discharge_Risk_Report_{TODAY}.xlsx"; st.download_button("Download Excel Report",report_bytes,report_name,"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"); st.components.v1.html(report_html,height=420,scrolling=True)
-    if st.button("Send via SendGrid",type="primary"):
-        to_list,cc_list,bcc_list=email_list(to_raw),email_list(cc_raw),email_list(bcc_raw); all_recipients=list(dict.fromkeys(to_list+cc_list+bcc_list))
-        if not sendgrid_key.strip(): st.error("SendGrid API Key is missing.")
-        elif not valid_email(sender_email): st.error("Enter a valid verified sender email.")
-        elif not all_recipients: st.error("Enter at least one valid recipient.")
+    excel_bytes = excel_report(priority, filtered)
+    body_html = html_report(priority, filtered, run_time)
+    attachment_name = f"Post_Discharge_Actionable_Report_{TODAY}.xlsx"
+
+    st.download_button(
+        "📥 Download Excel Report",
+        data=excel_bytes,
+        file_name=attachment_name,
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
+    st.components.v1.html(body_html, height=420, scrolling=True)
+
+    if st.button("📤 Send Report via SendGrid", type="primary"):
+        to_list = email_list(to_raw)
+        cc_list = email_list(cc_raw)
+        bcc_list = email_list(bcc_raw)
+        all_rcpts = list(dict.fromkeys(to_list + cc_list + bcc_list))
+
+        if not sendgrid_key.strip():
+            st.error("SendGrid API Key is missing.")
+        elif not valid_email(sender_email):
+            st.error("Enter a valid Verified Sender Email.")
+        elif not all_rcpts:
+            st.error("Enter at least one valid To, CC, or BCC email address.")
         else:
             try:
-                message=create_email(sender_email,to_list or all_recipients,cc_list,bcc_list,report_html,report_bytes,report_name); server=smtplib.SMTP(SMTP_SERVER,SMTP_PORT,timeout=60); server.ehlo(); server.starttls(); server.ehlo(); server.login("apikey",sendgrid_key.strip()); server.sendmail(sender_email,all_recipients,message.as_string()); server.quit(); st.success("Report sent successfully.")
-            except Exception as error: st.error(f"Send failed: {error}")
+                msg = create_email(
+                    sender=sender_email.strip(),
+                    recipients=to_list or all_rcpts,
+                    cc=cc_list,
+                    bcc=bcc_list,
+                    body=body_html,
+                    attachment=excel_bytes,
+                    attachment_name=attachment_name,
+                )
+                with smtplib.SMTP(SMTP_SERVER, SMTP_PORT, timeout=60) as server:
+                    server.ehlo()
+                    server.starttls()
+                    server.ehlo()
+                    server.login("apikey", sendgrid_key.strip())
+                    server.sendmail(sender_email.strip(), all_rcpts, msg.as_string())
+                st.success(f"Report sent via SendGrid at {datetime.now().strftime('%d-%b-%Y %I:%M %p')}")
+            except Exception as err:
+                st.error(f"SendGrid send failed: {err}")
