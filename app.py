@@ -30,7 +30,7 @@ try:
 except ImportError:
     SKLEARN_AVAILABLE = False
 
-APP_VERSION = "2026-12-03-ondemand-llm-v3"
+APP_VERSION = "2026-12-03-full-followup-v5"
 SMTP_SERVER, SMTP_PORT = "smtp.sendgrid.net", 587
 DEFAULT_SENDER = "shobnambegum@lupindigitalhealth.com"
 DEFAULT_TO = "operationsteam@lupindigitalhealth.com"
@@ -61,7 +61,7 @@ CAT_FEATURES = [
 
 st.set_page_config(page_title="Post-Discharge Readmission & Severity Monitor", page_icon="🩺", layout="wide")
 st.title("🩺 Post-Discharge Readmission & Severity Monitor")
-st.caption("Formal LLM clinical course + Logistic Regression multiple-readmission probability + actionable calling queue")
+st.caption("Clear clinical explanations + post-event call & symptom gap tracking + Logistic Regression + actionable queue")
 
 
 def get_secret(key, default=""):
@@ -166,7 +166,8 @@ def fallback_assessment(row, status="FALLBACK", error=""):
             "AI Severity": "N/A", "Readmission Risk": "N/A", "Risk Score": np.nan,
             "Priority Level": "EXCLUDED", "Risk Rationale": "Patient marked DECEASED and excluded from scoring.",
             "Peak Severity": "N/A", "Latest Documented Severity": "N/A", "Clinical Trend": "Insufficient data",
-            "Clinical Course": "No LLM clinical course was generated.", "LLM Assessment": "No LLM clinical assessment was generated.",
+            "Clinical Course": "No LLM clinical course was generated.",
+            "LLM Assessment": "No LLM clinical assessment was generated.",
             "LLM Status": "EXCLUDED", "LLM Error": "",
         }
     age = num_value(row, "Age")
@@ -182,25 +183,25 @@ def fallback_assessment(row, status="FALLBACK", error=""):
     score, reasons = 15, []
     if critical > 0 or emergency > 0:
         score += 45
-        reasons.append("Critical or emergency alert")
+        reasons.append("Critical or emergency alert present")
     if unresolved > 0:
         score += 20
         reasons.append(f"{int(unresolved)} unresolved alert(s)")
     if any(x in symptoms for x in red):
         score += 35
-        reasons.append("Red-flag symptom")
+        reasons.append("High-concern symptom logged")
     elif symptom_count > 0 and "fine" not in symptoms:
         score += 15
-        reasons.append("Active symptom")
+        reasons.append("Symptoms logged post-discharge")
     if any(x in diagnosis for x in high_dx):
         score += 20
-        reasons.append("High-acuity recorded diagnosis")
+        reasons.append("High-acuity diagnosis in record")
     if age >= 65:
         score += 15
-        reasons.append("Age 65+")
+        reasons.append(f"Age {int(age)} (65+)")
     if admissions > 1:
         score += 10
-        reasons.append("Repeat admission history")
+        reasons.append(f"Multiple admissions ({int(admissions)})")
     if eng == "DELAYED" or "PENDING" in eng:
         score += 10
         reasons.append(f"Engagement status: {eng}")
@@ -210,20 +211,30 @@ def fallback_assessment(row, status="FALLBACK", error=""):
         "AI Severity": severity, "Readmission Risk": risk, "Risk Score": score, "Priority Level": priority,
         "Risk Rationale": "; ".join(reasons or ["No acute documented signal"]),
         "Peak Severity": severity, "Latest Documented Severity": severity, "Clinical Trend": "Not assessed by LLM",
-        "Clinical Course": "Click 'Generate LLM Clinical Assessment' in Patient Drill-down to generate the formal clinical course.",
-        "LLM Assessment": "On-demand LLM clinical assessment has not been generated for this patient yet.",
+        "Clinical Course": "Click 'Generate LLM Clinical Assessment' to see the step-by-step timeline, call history, and symptom updates.",
+        "LLM Assessment": "On-demand LLM clinical assessment has not been generated yet.",
         "LLM Status": status, "LLM Error": error,
     }
 
 
 def compact_record(index, row):
     fields = [
-        "Patient Id", "Age", "Gender", "Engagement Status", "Profile Creation Date", "First Admission Date", "Latest Admission Date",
-        "All Admission Dates", "First Discharge Date", "Latest Discharge Date", "All Discharge Dates", "Admission Discharge Details",
-        "Total Admissions", "Hospital Names", "Specialties", "Diagnoses", "ICD Codes", "First Symptom Date", "Latest Symptom Date",
-        "All Symptoms", "All Symptom Dates", "Symptoms With Dates", "Symptom Sources", "First Alert Date", "Latest Alert Date",
-        "All Alert Dates", "Alert Details", "Total Alerts", "Total Critical Alerts", "Total Resolved Alerts", "Total Unresolved Alerts",
-        "Total OPD Suggested", "Total Emergency Suggested", "HC Call Details", "LCM Call Details", "HC Call Completion Status", "LCM Call Completion Status",
+        "Patient Id", "Age", "Gender", "Engagement Status", "Profile Creation Date",
+        "First Admission Date", "Latest Admission Date", "All Admission Dates",
+        "First Discharge Date", "Latest Discharge Date", "All Discharge Dates",
+        "Admission Discharge Details", "Total Admissions", "Hospital Names",
+        "Specialties", "Diagnoses", "ICD Codes",
+        "First Symptom Date", "Latest Symptom Date", "All Symptoms",
+        "All Symptom Dates", "Symptoms With Dates", "Symptom Sources",
+        "First Alert Date", "Latest Alert Date", "All Alert Dates", "Alert Details",
+        "Total Alerts", "Total Critical Alerts", "Total Resolved Alerts", "Total Unresolved Alerts",
+        "Total OPD Suggested", "Total Emergency Suggested",
+        "HC Onboarding Date", "HC First Call Attempt", "HC First Call Completed",
+        "HC Total Call Attempts", "HC Total Calls Completed",
+        "HC Call Attempt Status", "HC Call Completion Status", "HC Call Details",
+        "LCM Onboarding Date", "LCM First Call Attempt", "LCM First Call Completed",
+        "LCM Total Call Attempts", "LCM Total Calls Completed",
+        "LCM Call Attempt Status", "LCM Call Completion Status", "LCM Call Details",
     ]
     return {"row_idx": int(index), **{field: row.get(field, "") for field in fields}}
 
@@ -235,21 +246,47 @@ def llm_assess_batch(items, client, model_name):
     if client is None:
         return {i: {**v, "LLM Status": "CLIENT_NOT_AVAILABLE", "LLM Error": "Gemini client was not initialized."} for i, v in fallback.items()}
     records = [compact_record(item["row_idx"], item["row"]) for item in items]
-    prompt = """You are a clinical post-discharge triage assistant. Assess every supplied patient independently using only the record. Do not diagnose or invent dates, symptoms, improvement, deterioration, or negative findings.
-Reconstruct the documented chronology in formal concise English. State the latest relevant admission, corresponding discharge, and calendar-day length of stay. For each clearly dated symptom or alert, calculate calendar days after discharge and describe the event and concern. Compare later entries such as Better, Fine, Improved, Stable, Same, Persistent, Worse or Deteriorated with the prior event. Separate Peak Severity from Latest Documented Severity. Clinical Trend must be exactly Improving, Stable, Worsening, Fluctuating, No subsequent update, or Insufficient data. Latest documented status is not real-time condition. Engagement status must not determine severity.
-Return only a JSON array. Every item must contain row_idx, severity, readmission_risk, risk_score, rationale, peak_severity, latest_documented_severity, clinical_trend, clinical_course, llm_assessment.
-clinical_course format:
-Clinical Course:
+    prompt = """You are a clinical post-discharge triage assistant. Assess every supplied patient independently using ONLY the record. Do not diagnose or invent dates, symptoms, calls, improvement, deterioration, or negative findings.
+
+Always check and state clearly from the record:
+1. Why this risk/priority level applies (specific symptoms, alerts, diagnoses, post-discharge day, or missing follow-up).
+2. Chronology after discharge: admission, discharge, length of stay, and each dated symptom/alert with calendar days after discharge.
+3. Post-event follow-up & symptom status (strictly from the record):
+   - State whether an HC or LCM call attempt/completion occurred after the symptom/alert, or if NO call / call attempt / call completion is documented in the record.
+   - State whether any subsequent symptom or improvement/recovery entry (such as Better, Fine, Improved, Stable) is documented after that event, or if NO subsequent symptom/update is recorded.
+4. Separate Peak Severity from Latest Documented Severity. Clinical Trend must be one of: Improving, Stable, Worsening, Fluctuating, No subsequent update, Insufficient data.
+5. Keep Engagement Status separate from clinical severity.
+
+Return only a JSON array. Every item must contain:
+- row_idx (int)
+- severity ("Low" | "Moderate" | "High" | "Critical")
+- readmission_risk ("Low" | "Medium" | "High")
+- risk_score (int 0-100)
+- rationale (clear 1-2 sentence explanation of WHY the patient has this priority/severity)
+- peak_severity ("Low" | "Moderate" | "High" | "Critical")
+- latest_documented_severity ("Low" | "Moderate" | "High" | "Critical" | "Insufficient data")
+- clinical_trend ("Improving" | "Stable" | "Worsening" | "Fluctuating" | "No subsequent update" | "Insufficient data")
+- clinical_course (clean structured lines using this format):
 Admission: [date or Not documented]
 Discharge: [date or Not documented]
-Length of Stay: [days or Not calculable]
-Day [number] after discharge: [event and concern]
-Peak Severity: [value]
-Latest Documented Severity: [value]
-Clinical Trend: [value]
+Stay Duration: [days or Not calculable]
+Timeline:
+- Day [X] post-discharge: [event & concern]
+Follow-up & Post-Event Status:
+- Calls (HC/LCM): [exact call dates/counts/status from record, or No call attempt/completion documented]
+- Subsequent Symptoms / Recovery: [later symptoms/updates from record, or No subsequent symptom/improvement documented]
+Peak Severity: [value] | Latest Severity: [value] | Trend: [value]
+- llm_assessment (clear structured summary):
+Why Flagged: [clear reason based strictly on record]
+Follow-up & Symptom Gap: [explicitly note if no call went out after the event and/or no improvement/subsequent symptom was recorded]
+
 Records:\n""" + json.dumps(records, default=str)
     try:
-        response = client.models.generate_content(model=model_name, contents=prompt, config={"response_mime_type": "application/json", "temperature": 0.1})
+        response = client.models.generate_content(
+            model=model_name,
+            contents=prompt,
+            config={"response_mime_type": "application/json", "temperature": 0.1},
+        )
         text = getattr(response, "text", None)
         if not text:
             return {i: {**v, "LLM Status": "EMPTY_RESPONSE", "LLM Error": "Gemini returned an empty response."} for i, v in fallback.items()}
@@ -543,7 +580,7 @@ with st.sidebar:
     model_name = custom_model or selected_model
     batch_size = 1
     only_elevated = True
-    st.caption("Gemini runs only when you click Generate LLM Clinical Assessment for a selected patient.")
+    st.caption("Gemini runs on-demand when you click Generate LLM Clinical Assessment for a patient.")
     st.divider()
     st.subheader("📈 Logistic Regression")
     use_logistic = st.checkbox("Use Multiple Readmission model", value=True)
@@ -591,7 +628,7 @@ else:
 
 signature = (APP_VERSION, use_llm, model_name, batch_size, only_elevated, use_logistic, threshold)
 if st.button("🚀 Run Assessment", type="primary") or st.session_state.scored is None or signature != st.session_state.signature:
-    with st.spinner("Generating formal clinical courses and readmission probabilities..."):
+    with st.spinner("Running regression and preparing actionable queue..."):
         scored, model_info = score_data(raw_df.to_json(orient="split", date_format="iso"), api_key, use_llm, model_name, batch_size, only_elevated, use_logistic, threshold, APP_VERSION)
         st.session_state.scored = scored
         st.session_state.model_info = model_info
@@ -601,7 +638,6 @@ if st.button("🚀 Run Assessment", type="primary") or st.session_state.scored i
 scored = apply_cached_llm_updates(st.session_state.scored, st.session_state.patient_llm_cache)
 model_info = st.session_state.model_info or {}
 run_time = st.session_state.run_time or datetime.now().strftime("%d-%b-%Y %I:%M %p")
-st.caption("LLM mode: On-demand. Bulk assessment does not consume Gemini requests.")
 
 if model_info.get("status") == "trained":
     st.success(f"Logistic model trained on {model_info['rows']} rows using {model_info['folds']}-fold grouped validation.")
@@ -653,12 +689,12 @@ for box, label, value in zip(boxes, ["Filtered", "Actionable High", "Moderate", 
 summary_cols = [
     c for c in [
         "Patient Id", "Patient Name", "Age", "Gender", "Phone No", "Engagement Status",
-        "LLM Status", "LLM Error", "AI Severity", "Peak Severity",
-        "Latest Documented Severity", "Clinical Trend", "Risk Score", "Priority Level",
-        "Clinical Course", "LLM Assessment", "Risk Rationale", "Hospital Stay Days",
-        "Days Discharge To First Symptom", "Days Discharge To Latest Symptom",
-        "Days Discharge To First Alert", "Days Discharge To Latest Alert",
-        "Logistic Readmission Probability", "Logistic Prediction", "Care Owner", "Recommended Action",
+        "Priority Level", "AI Severity", "Risk Score",
+        "Logistic Readmission Probability", "Logistic Prediction",
+        "Risk Rationale", "Clinical Trend", "Peak Severity", "Latest Documented Severity",
+        "Clinical Course", "LLM Assessment", "LLM Status",
+        "Hospital Stay Days", "Days Discharge To First Symptom", "Days Discharge To Latest Symptom",
+        "Care Owner", "Recommended Action",
     ]
     if c in filtered
 ]
@@ -670,12 +706,7 @@ with t1:
         st.info("No actionable high-priority patients.")
     else:
         st.dataframe(priority[summary_cols], use_container_width=True, hide_index=True, height=520)
-    st.download_button(
-        "Download Priority CSV",
-        priority.to_csv(index=False).encode("utf-8-sig"),
-        f"actionable_high_{TODAY}.csv",
-        "text/csv",
-    )
+    st.download_button("Download Priority CSV", priority.to_csv(index=False).encode("utf-8-sig"), f"actionable_high_{TODAY}.csv", "text/csv")
 
 with t2:
     if filtered.empty:
@@ -683,85 +714,94 @@ with t2:
     else:
         row_indices = filtered.index.tolist()
         labels = [
-            f"{filtered.loc[i].get('Patient Id', '')} | {filtered.loc[i].get('Patient Name', '')} | "
-            f"{filtered.loc[i].get('Priority Level', '')} ({filtered.loc[i].get('Risk Score', 'N/A')}) | "
-            f"Readm: {filtered.loc[i].get('Logistic Readmission Probability', 'N/A')}%"
+            f"{clean_text(filtered.loc[i].get('Patient Id', ''))} | {clean_text(filtered.loc[i].get('Patient Name', ''))} | "
+            f"{clean_text(filtered.loc[i].get('Priority Level', ''))} | Readm: {filtered.loc[i].get('Logistic Readmission Probability', 'N/A')}%"
             for i in row_indices
         ]
         chosen_pos = st.selectbox("Select patient", range(len(row_indices)), format_func=lambda pos: labels[pos])
         patient_idx = row_indices[chosen_pos]
         patient = filtered.loc[patient_idx]
 
-        btn_col1, btn_col2 = st.columns([2, 4])
-        if btn_col1.button("✨ Generate LLM Clinical Assessment", type="primary", key=f"llm_btn_{patient_idx}"):
-            with st.spinner("Generating formal clinical course with Gemini..."):
-                llm_res = generate_selected_patient_llm(patient, api_key, model_name)
-                st.session_state.patient_llm_cache[patient_idx] = llm_res
-                st.rerun()
-        btn_col2.caption(f"LLM Status: **{patient.get('LLM Status', 'ON_DEMAND')}** | Model: `{model_name}`")
+        top_l, top_r = st.columns([2, 5])
+        with top_l:
+            if st.button("✨ Generate LLM Clinical Assessment", type="primary", key=f"llm_btn_{patient_idx}"):
+                with st.spinner("Analyzing timeline, call history, and clinical signals..."):
+                    llm_res = generate_selected_patient_llm(patient, api_key, model_name)
+                    st.session_state.patient_llm_cache[patient_idx] = llm_res
+                    st.rerun()
+        with top_r:
+            st.caption(
+                f"Patient: **{clean_text(patient.get('Patient Name', ''))}** (`{clean_text(patient.get('Patient Id', ''))}`) · "
+                f"Engagement: **{clean_text(patient.get('Engagement Status', 'N/A'))}** · "
+                f"LLM: **{clean_text(patient.get('LLM Status', 'ON_DEMAND'))}** (`{model_name}`)"
+            )
 
         if clean_text(patient.get("LLM Error", "")):
             st.error(f"LLM Error: {patient.get('LLM Error')}")
 
-        m1, m2, m3, m4 = st.columns(4)
-        m1.metric("AI Severity / Priority", f"{patient.get('AI Severity', 'N/A')} ({patient.get('Priority Level', 'N/A')})")
-        m2.metric("Peak → Latest Severity", f"{patient.get('Peak Severity', 'N/A')} → {patient.get('Latest Documented Severity', 'N/A')}")
+        m1, m2, m3, m4, m5 = st.columns(5)
+        m1.metric("Priority / Severity", f"{patient.get('Priority Level', 'N/A')} · {patient.get('AI Severity', 'N/A')}")
         prob_val = patient.get("Logistic Readmission Probability")
-        m3.metric("Readmission Prob", f"{prob_val}%" if pd.notna(prob_val) else "N/A")
-        m4.metric("Care Owner", patient.get("Care Owner", "Unassigned"))
+        m2.metric("Readmission Prob", f"{prob_val}%" if pd.notna(prob_val) else "N/A")
+        m3.metric("Peak → Latest", f"{patient.get('Peak Severity', 'N/A')} → {patient.get('Latest Documented Severity', 'N/A')}")
+        m4.metric("Clinical Trend", patient.get("Clinical Trend", "N/A"))
+        m5.metric("Care Owner", patient.get("Care Owner", "Unassigned"))
 
-        st.markdown(f"**Clinical Trend:** {patient.get('Clinical Trend', 'N/A')} | **Risk Rationale:** {patient.get('Risk Rationale', '')}")
-        st.info(f"💬 **Recommended Action:** {patient.get('Recommended Action', '')}")
+        why_text = clean_text(patient.get("Risk Rationale", ""))
+        if patient.get("Priority Level") == "HIGH":
+            st.error(f"**Why High Priority:** {why_text}")
+        elif patient.get("Priority Level") == "MODERATE":
+            st.warning(f"**Why Moderate Priority:** {why_text}")
+        else:
+            st.info(f"**Assessment Summary:** {why_text}")
 
-        c_left, c_right = st.columns(2)
-        with c_left:
-            st.subheader("📋 Clinical Course")
-            st.text_area("Chronology", value=str(patient.get("Clinical Course", "")), height=220, disabled=True, label_visibility="collapsed")
-        with c_right:
-            st.subheader("🩺 LLM Assessment")
-            st.text_area("Assessment", value=str(patient.get("LLM Assessment", "")), height=220, disabled=True, label_visibility="collapsed")
+        st.success(f"**Recommended Action:** {clean_text(patient.get('Recommended Action', ''))}")
+
+        c1, c2 = st.columns(2)
+        with c1:
+            with st.container(border=True):
+                st.markdown("### 📋 Chronology, Calls & Clinical Course")
+                st.markdown(str(patient.get("Clinical Course", "")).replace("\n", "  \n"))
+        with c2:
+            with st.container(border=True):
+                st.markdown("### 🩺 Clear Clinical Explanation & Gaps")
+                st.markdown(str(patient.get("LLM Assessment", "")).replace("\n", "  \n"))
 
         detail_sections = {
-            "👤 Profile & Plan": [
+            "👤 Profile & Engagement": [
                 "Patient Id", "Patient Name", "Gender", "Age", "Phone No", "Alternate No",
                 "Email Id", "Profile Creation Date", "Status", "Engagement Status",
-                "Operational Status", "Patient Type", "Blood Group", "Plan Name",
-                "Insurance Provider", "Insurance Policy Number",
+                "Operational Status", "Patient Type", "Plan Name",
             ],
-            "🏥 Admission, Discharge & Diagnosis": [
+            "🏥 Admission, Discharge & Readmission Model": [
                 "Total Admissions", "First Admission Date", "Latest Admission Date", "All Admission Dates",
                 "First Discharge Date", "Latest Discharge Date", "All Discharge Dates",
                 "Hospital Stay Days", "Admission Discharge Details", "Hospital Names",
-                "Hospital Cities", "Specialties", "Diagnoses", "ICD Codes",
+                "Specialties", "Diagnoses", "ICD Codes",
                 "Multiple Readmission Identifier", "Actual Multiple Readmission",
-                "Readmission Member ID", "Logistic Readmission Probability",
-                "Logistic Prediction", "Logistic Model Basis",
+                "Logistic Readmission Probability", "Logistic Prediction", "Logistic Model Basis",
             ],
             "🩺 Symptoms & Alerts": [
                 "Total Symptoms", "First Symptom Date", "Latest Symptom Date",
                 "Days Discharge To First Symptom", "Days Discharge To Latest Symptom",
-                "All Symptoms", "All Symptom Dates", "Symptoms With Dates", "Symptom Sources",
+                "All Symptoms", "Symptoms With Dates", "Symptom Sources",
                 "Total Alerts", "Total Critical Alerts", "Total Non Critical Alerts",
                 "Total Resolved Alerts", "Total Unresolved Alerts",
                 "Total OPD Suggested", "Total Emergency Suggested",
-                "First Alert Date", "Latest Alert Date",
-                "Days Discharge To First Alert", "Days Discharge To Latest Alert",
-                "All Alert Dates", "Alert Details",
+                "First Alert Date", "Latest Alert Date", "Alert Details",
             ],
             "📞 HC & LCM Care Follow-up": [
                 "LCM Name", "LCM Onboarding Date", "LCM First Call Attempt", "LCM First Call Completed",
-                "LCM Total Call Attempts", "LCM Total Calls Completed", "LCM Call Details",
-                "LCM Call Attempt Status", "LCM Call Completion Status",
+                "LCM Total Call Attempts", "LCM Total Calls Completed", "LCM Call Attempt Status", "LCM Call Completion Status",
                 "HC Name", "HC Onboarding Date", "HC First Call Attempt", "HC First Call Completed",
-                "HC Total Call Attempts", "HC Total Calls Completed", "HC Call Details",
-                "HC Call Attempt Status", "HC Call Completion Status",
+                "HC Total Call Attempts", "HC Total Calls Completed", "HC Call Attempt Status", "HC Call Completion Status",
             ],
         }
         for sec_title, sec_fields in detail_sections.items():
             present = [f for f in sec_fields if f in patient.index]
             if present:
-                with st.expander(sec_title, expanded=(sec_title == "🩺 Symptoms & Alerts")):
-                    sec_df = pd.DataFrame({"Field": present, "Value": [str(patient[f]) for f in present]})
+                with st.expander(sec_title, expanded=(sec_title in {"🩺 Symptoms & Alerts", "📞 HC & LCM Care Follow-up"})):
+                    sec_df = pd.DataFrame({"Field": present, "Value": [clean_text(patient[f]) for f in present]})
                     st.dataframe(sec_df, use_container_width=True, hide_index=True)
 
 with t3:
