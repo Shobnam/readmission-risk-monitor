@@ -30,7 +30,7 @@ try:
 except ImportError:
     SKLEARN_AVAILABLE = False
 
-APP_VERSION = "2026-12-02-ondemand-llm-v2"
+APP_VERSION = "2026-12-03-ondemand-llm-v3"
 SMTP_SERVER, SMTP_PORT = "smtp.sendgrid.net", 587
 DEFAULT_SENDER = "shobnambegum@lupindigitalhealth.com"
 DEFAULT_TO = "operationsteam@lupindigitalhealth.com"
@@ -538,7 +538,9 @@ with st.sidebar:
     st.header("⚙️ Settings")
     api_key = st.text_input("Gemini API Key", value=get_secret("GEMINI_API_KEY"), type="password")
     use_llm = True
-    model_name = st.selectbox("Gemini Model", ["gemini-2.5-flash", "gemini-2.5-pro"], index=0)
+    selected_model = st.selectbox("Gemini Model", ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-2.5-flash", "gemini-2.5-pro"], index=0)
+    custom_model = st.text_input("Custom Model ID (optional)", value="").strip()
+    model_name = custom_model or selected_model
     batch_size = 1
     only_elevated = True
     st.caption("Gemini runs only when you click Generate LLM Clinical Assessment for a selected patient.")
@@ -579,6 +581,7 @@ try:
 except Exception as error:
     st.exception(error)
     st.stop()
+
 target_col = next((c for c in raw_df.columns if clean_text(c).lower() == "multiple readmission identifier"), None)
 if target_col:
     check = raw_df[target_col].apply(readmission_target)
@@ -599,6 +602,7 @@ scored = apply_cached_llm_updates(st.session_state.scored, st.session_state.pati
 model_info = st.session_state.model_info or {}
 run_time = st.session_state.run_time or datetime.now().strftime("%d-%b-%Y %I:%M %p")
 st.caption("LLM mode: On-demand. Bulk assessment does not consume Gemini requests.")
+
 if model_info.get("status") == "trained":
     st.success(f"Logistic model trained on {model_info['rows']} rows using {model_info['folds']}-fold grouped validation.")
     boxes = st.columns(5)
@@ -608,12 +612,20 @@ elif use_logistic:
     st.warning(model_info.get("message", "Logistic model unavailable."))
 
 filtered = scored.copy()
-specs = [("Priority Level", "Priority"), ("AI Severity", "Severity"), ("Clinical Trend", "Clinical Trend"), ("LLM Status", "LLM Status"), ("Engagement Status", "Engagement"), ("Operational Status", "Actionability")]
+specs = [
+    ("Priority Level", "Priority"),
+    ("AI Severity", "Severity"),
+    ("Clinical Trend", "Clinical Trend"),
+    ("LLM Status", "LLM Status"),
+    ("Engagement Status", "Engagement"),
+    ("Operational Status", "Actionability"),
+]
 for box, (column, label) in zip(st.columns(6), specs):
     options = sorted(filtered[column].dropna().astype(str).unique()) if column in filtered else []
     selected = box.multiselect(label, options)
     if selected:
         filtered = filtered[filtered[column].astype(str).isin(selected)]
+
 query = st.text_input("Search Patient ID, Name, Diagnosis or ICD").strip().lower()
 if query:
     mask = pd.Series(False, index=filtered.index)
@@ -622,20 +634,48 @@ if query:
             mask |= filtered[column].astype(str).str.lower().str.contains(query, regex=False)
     filtered = filtered[mask]
 
-priority = filtered[filtered["Actionable for Call"].fillna(False) & filtered["Priority Level"].eq("HIGH")].sort_values(["Risk Score", "Logistic Readmission Probability"], ascending=False, na_position="last")
+priority = filtered[filtered["Actionable for Call"].fillna(False) & filtered["Priority Level"].eq("HIGH")].sort_values(
+    ["Risk Score", "Logistic Readmission Probability"], ascending=False, na_position="last"
+)
 boxes = st.columns(7)
-values = [len(filtered), len(priority), int(filtered["Priority Level"].eq("MODERATE").sum()), int(filtered["Priority Level"].eq("LOW").sum()), int(filtered["Operational Status"].eq("NON_ACTIONABLE").sum()), int(filtered["Operational Status"].eq("EXCLUDED").sum()), int(pd.to_numeric(filtered.get("Total Unresolved Alerts", 0), errors="coerce").fillna(0).sum())]
+values = [
+    len(filtered),
+    len(priority),
+    int(filtered["Priority Level"].eq("MODERATE").sum()),
+    int(filtered["Priority Level"].eq("LOW").sum()),
+    int(filtered["Operational Status"].eq("NON_ACTIONABLE").sum()),
+    int(filtered["Operational Status"].eq("EXCLUDED").sum()),
+    int(pd.to_numeric(filtered.get("Total Unresolved Alerts", 0), errors="coerce").fillna(0).sum()),
+]
 for box, label, value in zip(boxes, ["Filtered", "Actionable High", "Moderate", "Low", "Stopped/Aborted", "Excluded", "Unresolved"], values):
     box.metric(label, value)
-summary_cols = [c for c in ["Patient Id", "Patient Name", "Age", "Gender", "Phone No", "Engagement Status", "LLM Status", "LLM Error", "AI Severity", "Peak Severity", "Latest Documented Severity", "Clinical Trend", "Risk Score", "Priority Level", "Clinical Course", "LLM Assessment", "Risk Rationale", "Hospital Stay Days", "Days Discharge To First Symptom", "Days Discharge To Latest Symptom", "Days Discharge To First Alert", "Days Discharge To Latest Alert", "Logistic Readmission Probability", "Logistic Prediction", "Care Owner", "Recommended Action"] if c in filtered]
+
+summary_cols = [
+    c for c in [
+        "Patient Id", "Patient Name", "Age", "Gender", "Phone No", "Engagement Status",
+        "LLM Status", "LLM Error", "AI Severity", "Peak Severity",
+        "Latest Documented Severity", "Clinical Trend", "Risk Score", "Priority Level",
+        "Clinical Course", "LLM Assessment", "Risk Rationale", "Hospital Stay Days",
+        "Days Discharge To First Symptom", "Days Discharge To Latest Symptom",
+        "Days Discharge To First Alert", "Days Discharge To Latest Alert",
+        "Logistic Readmission Probability", "Logistic Prediction", "Care Owner", "Recommended Action",
+    ]
+    if c in filtered
+]
 
 t1, t2, t3, t4, t5 = st.tabs(["🚨 Actionable High", "👤 Patient Drill-down", "📊 All Patients", "📈 Model", "✉️ Report"])
+
 with t1:
     if priority.empty:
         st.info("No actionable high-priority patients.")
     else:
         st.dataframe(priority[summary_cols], use_container_width=True, hide_index=True, height=520)
-    st.download_button("Download Priority CSV", priority.to_csv(index=False).encode("utf-8-sig"), f"actionable_high_{TODAY}.csv", "text/csv")
+    st.download_button(
+        "Download Priority CSV",
+        priority.to_csv(index=False).encode("utf-8-sig"),
+        f"actionable_high_{TODAY}.csv",
+        "text/csv",
+    )
 
 with t2:
     if filtered.empty:
