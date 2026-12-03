@@ -30,7 +30,7 @@ try:
 except ImportError:
     SKLEARN_AVAILABLE = False
 
-APP_VERSION = "2026-12-03-fix-selectbox-v6"
+APP_VERSION = "2026-12-03-keep-selected-pid-v7"
 SMTP_SERVER, SMTP_PORT = "smtp.sendgrid.net", 587
 DEFAULT_SENDER = "shobnambegum@lupindigitalhealth.com"
 DEFAULT_TO = "operationsteam@lupindigitalhealth.com"
@@ -564,19 +564,25 @@ def create_email(sender, recipients, cc, bcc, body, attachment, attachment_name)
 
 
 TODAY = date.today().isoformat()
-for key, value in {"uploaded_bytes": None, "uploaded_name": None, "uploaded_date": None, "scored": None, "model_info": None, "signature": None, "run_time": None, "app_version": None, "patient_llm_cache": {}}.items():
+for key, value in {
+    "uploaded_bytes": None, "uploaded_name": None, "uploaded_date": None,
+    "scored": None, "model_info": None, "signature": None, "run_time": None,
+    "app_version": None, "patient_llm_cache": {}, "active_drilldown_pid": None,
+}.items():
     st.session_state.setdefault(key, value)
 if st.session_state.app_version != APP_VERSION:
     st.session_state.scored = None
     st.session_state.model_info = None
     st.session_state.signature = None
     st.session_state.patient_llm_cache = {}
+    st.session_state.active_drilldown_pid = None
     st.session_state.app_version = APP_VERSION
     st.cache_data.clear()
 if st.session_state.uploaded_bytes is not None and st.session_state.uploaded_date != TODAY:
     for key in ["uploaded_bytes", "uploaded_name", "uploaded_date", "scored", "model_info"]:
         st.session_state[key] = None
     st.session_state.patient_llm_cache = {}
+    st.session_state.active_drilldown_pid = None
 
 with st.sidebar:
     st.header("⚙️ Settings")
@@ -609,6 +615,7 @@ if st.session_state.uploaded_bytes is None:
     st.session_state.uploaded_name = uploaded.name
     st.session_state.uploaded_date = TODAY
     st.session_state.patient_llm_cache = {}
+    st.session_state.active_drilldown_pid = None
     st.rerun()
 else:
     c1, c2, c3 = st.columns([4, 2, 1])
@@ -618,6 +625,7 @@ else:
         for key in ["uploaded_bytes", "uploaded_name", "uploaded_date", "scored", "model_info"]:
             st.session_state[key] = None
         st.session_state.patient_llm_cache = {}
+        st.session_state.active_drilldown_pid = None
         st.rerun()
 
 try:
@@ -729,20 +737,27 @@ with t2:
             base_lbl = f"{pid} | {pname} | {prio} | Readm: {prob}%"
             lbl = base_lbl if base_lbl not in seen_labels else f"{base_lbl} (#{pos + 1})"
             seen_labels.add(lbl)
-            option_pairs.append((lbl, df_idx))
+            option_pairs.append((lbl, df_idx, patient_cache_key(r, df_idx)))
 
         option_labels = [p[0] for p in option_pairs]
-        label_to_idx = {p[0]: p[1] for p in option_pairs}
+        label_to_meta = {p[0]: (p[1], p[2]) for p in option_pairs}
+        pkey_to_label = {p[2]: p[0] for p in option_pairs}
 
-        chosen_label = st.selectbox("Select patient", option_labels, key="drilldown_patient_select")
-        patient_idx = label_to_idx[chosen_label]
+        current_pid = st.session_state.active_drilldown_pid
+        default_idx = 0
+        if current_pid and current_pid in pkey_to_label:
+            default_idx = option_labels.index(pkey_to_label[current_pid])
+
+        chosen_label = st.selectbox("Select patient", option_labels, index=default_idx)
+        patient_idx, pkey = label_to_meta[chosen_label]
+        st.session_state.active_drilldown_pid = pkey
         patient = filtered.loc[patient_idx]
-        pkey = patient_cache_key(patient, patient_idx)
 
         top_l, top_r = st.columns([2, 5])
         with top_l:
             if st.button("✨ Generate LLM Clinical Assessment", type="primary", key=f"llm_btn_{pkey}"):
                 with st.spinner("Analyzing timeline, call history, and clinical signals..."):
+                    st.session_state.active_drilldown_pid = pkey
                     llm_res = generate_selected_patient_llm(patient, api_key, model_name)
                     st.session_state.patient_llm_cache[pkey] = llm_res
                     st.rerun()
