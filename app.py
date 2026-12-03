@@ -30,7 +30,7 @@ try:
 except ImportError:
     SKLEARN_AVAILABLE = False
 
-APP_VERSION = "2026-12-03-full-followup-v5"
+APP_VERSION = "2026-12-03-fix-selectbox-v6"
 SMTP_SERVER, SMTP_PORT = "smtp.sendgrid.net", 587
 DEFAULT_SENDER = "shobnambegum@lupindigitalhealth.com"
 DEFAULT_TO = "operationsteam@lupindigitalhealth.com"
@@ -75,6 +75,11 @@ def clean_text(value):
     if value is None or (not isinstance(value, (list, dict)) and pd.isna(value)):
         return ""
     return " ".join(str(value).replace("\xa0", " ").replace("\r", " ").replace("\n", " ").split())
+
+
+def patient_cache_key(row, fallback_idx=0):
+    pid = clean_text(row.get("Patient Id", ""))
+    return pid if pid else f"ROW_{fallback_idx}"
 
 
 def parse_date_series(series):
@@ -497,8 +502,10 @@ def apply_cached_llm_updates(df, cache):
         "Clinical Trend", "Clinical Course", "LLM Assessment",
         "LLM Status", "LLM Error",
     ]
-    for idx, res in cache.items():
-        if idx in out.index:
+    for idx, row in out.iterrows():
+        pkey = patient_cache_key(row, idx)
+        res = cache.get(pkey) or cache.get(idx)
+        if res:
             for col in llm_cols:
                 if col in res:
                     out.at[idx, col] = res[col]
@@ -712,22 +719,32 @@ with t2:
     if filtered.empty:
         st.info("No matching patients found.")
     else:
-        row_indices = filtered.index.tolist()
-        labels = [
-            f"{clean_text(filtered.loc[i].get('Patient Id', ''))} | {clean_text(filtered.loc[i].get('Patient Name', ''))} | "
-            f"{clean_text(filtered.loc[i].get('Priority Level', ''))} | Readm: {filtered.loc[i].get('Logistic Readmission Probability', 'N/A')}%"
-            for i in row_indices
-        ]
-        chosen_pos = st.selectbox("Select patient", range(len(row_indices)), format_func=lambda pos: labels[pos])
-        patient_idx = row_indices[chosen_pos]
+        option_pairs = []
+        seen_labels = set()
+        for pos, (df_idx, r) in enumerate(filtered.iterrows()):
+            pid = clean_text(r.get("Patient Id", ""))
+            pname = clean_text(r.get("Patient Name", ""))
+            prio = clean_text(r.get("Priority Level", ""))
+            prob = r.get("Logistic Readmission Probability", "N/A")
+            base_lbl = f"{pid} | {pname} | {prio} | Readm: {prob}%"
+            lbl = base_lbl if base_lbl not in seen_labels else f"{base_lbl} (#{pos + 1})"
+            seen_labels.add(lbl)
+            option_pairs.append((lbl, df_idx))
+
+        option_labels = [p[0] for p in option_pairs]
+        label_to_idx = {p[0]: p[1] for p in option_pairs}
+
+        chosen_label = st.selectbox("Select patient", option_labels, key="drilldown_patient_select")
+        patient_idx = label_to_idx[chosen_label]
         patient = filtered.loc[patient_idx]
+        pkey = patient_cache_key(patient, patient_idx)
 
         top_l, top_r = st.columns([2, 5])
         with top_l:
-            if st.button("✨ Generate LLM Clinical Assessment", type="primary", key=f"llm_btn_{patient_idx}"):
+            if st.button("✨ Generate LLM Clinical Assessment", type="primary", key=f"llm_btn_{pkey}"):
                 with st.spinner("Analyzing timeline, call history, and clinical signals..."):
                     llm_res = generate_selected_patient_llm(patient, api_key, model_name)
-                    st.session_state.patient_llm_cache[patient_idx] = llm_res
+                    st.session_state.patient_llm_cache[pkey] = llm_res
                     st.rerun()
         with top_r:
             st.caption(
